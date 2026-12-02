@@ -1,0 +1,12 @@
+{
+  "description": "Exact byte-for-byte retest of stage105 (Component A + standby_min_score_ratio=0.85 + incumbent_density_factor=1.50 + continued_incumbent_factor=2.00)",
+  "ours1_hashes": {
+    "__init__.py": "613b50d77a3591ec4de33e4abf7df983d80ed69a7f6da31c07398c004787a96e",
+    "chain_admission.py": "0f943dbb3a9794b8d3cacb5a63b31ebcb7f51d032eabd3a6bdcabf4ca9893964",
+    "chain_forecast.py": "724ac731b4a798c71e99f5ab8845a3afac6b557339a838e148794a7b17f051d6",
+    "install.py": "e5d9a051a40aa5f44da41913e010053e614127f1657931917abbc5dd19829e2e",
+    "native_chain.py": "c5a62e0e2b8ed4d7463a512da8e3dce6c95a5897caba190207e636831885535d"
+  },
+  "retest_of": "stage105_ours_compA_hyst_4rate_20261202_v1",
+  "study": "stage106_ours_compA_hyst_retest_4rate_20261202_v1"
+}

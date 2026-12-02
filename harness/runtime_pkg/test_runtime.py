@@ -504,6 +504,9 @@ class RuntimeTests(unittest.TestCase):
             'enable_periodic_replan', 'periodic_replan_ticks', 'enable_empty_replan',
             'enable_workset_filter', 'enable_kv_budget', 'enable_cohort_admission',
             'enable_residency_protection', 'protection_tokens', 'enable_swap_leak_fix',
+            'enable_fast_track_continuation', 'enable_standby_refill',
+            'standby_min_score_ratio', 'incumbent_density_factor',
+            'continued_incumbent_factor',
             'masked_widths',
         }
         for spec in ABLATION_SPECS:

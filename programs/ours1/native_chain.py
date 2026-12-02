@@ -34,6 +34,11 @@ DEFAULT_CONFIG = {
     'enable_residency_protection': True,
     'protection_tokens': 32,
     'enable_swap_leak_fix': True,
+    'enable_fast_track_continuation': True,
+    'enable_standby_refill': True,
+    'standby_min_score_ratio': 0.85,
+    'incumbent_density_factor': 1.50,
+    'continued_incumbent_factor': 2.00,
     'masked_widths': [],
 }
 
@@ -130,6 +135,7 @@ class ChainCompletionPolicy(SLOPolicy):
             return
         if not meta['aborted']:
             meta['aborted'] = True
+            meta['stage_done_monotonic'] = None
             meta['deadline_version'] += 1
             meta['neighbor_cache'].clear()
         self.membership_epoch += 1
@@ -158,7 +164,12 @@ class ChainCompletionPolicy(SLOPolicy):
             if (final_stage and not meta['finished'] and
                     len(stage) >= meta['widths'][info.stage_id]):
                 meta['finished'] = True
+                meta['stage_done_monotonic'] = None
                 meta['neighbor_cache'].clear()
+            elif (not final_stage and
+                  len(stage) >= meta['widths'][info.stage_id]):
+                meta['stage_done_monotonic'] = time.perf_counter()
+                meta['next_stage_id'] = info.stage_id + 1
         self.membership_epoch += 1
         self.priorities.pop(seq_group.request_id, None)
         super().delete_seq_group(seq_group)
@@ -246,6 +257,306 @@ class NativeChainScheduler(SLOScheduler):
         self._last_step_now = None
         self._last_step_was_decode = False
         self._residency_baseline = {}
+        self.admitted_chains = {}
+        self.standby_goals = []
+
+    def _group_kv_blocks(self, group):
+        return blocks({
+            'prompt': group.first_seq.get_prompt_len(),
+            'generated': group.first_seq.get_output_len(),
+            'max_tokens': group.sampling_params.max_tokens,
+        }, self.cache_config.block_size)
+
+    def _prune_admitted_chains(self, now):
+        if not self.admitted_chains:
+            return
+        for cid in list(self.admitted_chains):
+            meta = self.policy.chains.get(cid)
+            if (meta is None or meta['finished'] or meta['aborted'] or
+                    meta['deadline'] <= now):
+                del self.admitted_chains[cid]
+
+    def _update_plan_caches(self, goals, incumbent_chains, continued_chains, now):
+        if self.selected is None:
+            self.admitted_chains.clear()
+            self.standby_goals = []
+            return
+        self._prune_admitted_chains(now)
+        live_row_cids = {row['chain'] for row in self.rows}
+        admitted_now = {
+            row['chain']: float(row['score'])
+            for row in self.rows
+            if row.get('selected') and row.get('probability', 0.0) > 0.0
+        }
+        # Any chain live in this plan that was NOT positively admitted loses
+        # incumbent fast-track status; chains transiently between stages (not
+        # in live_row_cids) retain status until finished/aborted/expired.
+        for cid in list(self.admitted_chains):
+            if cid in live_row_cids and cid not in admitted_now:
+                del self.admitted_chains[cid]
+        self.admitted_chains.update(admitted_now)
+        for row in self.rows:
+            meta = self.policy.chains.get(row['chain'])
+            if (meta is not None and meta.get('stage_done_monotonic') is not None
+                    and row['stage'] == meta.get('next_stage_id')):
+                if row.get('selected') or row['chain'] not in self.admitted_chains:
+                    meta['stage_done_monotonic'] = None
+
+        goal_arrival = {goal['chain']: goal['arrival'] for goal in goals}
+        inc_factor = max(1.0, float(self.ablation['incumbent_density_factor']))
+        cont_factor = max(
+            inc_factor, float(self.ablation['continued_incumbent_factor']))
+        min_ratio = max(0.0, float(self.ablation['standby_min_score_ratio']))
+        admitted_st0_scores = [
+            float(row['score']) for row in self.rows
+            if (row.get('selected') and row.get('probability', 0.0) > 0.0 and
+                row['stage'] == 0 and float(row.get('score') or 0.0) > 0.0)
+        ]
+        st0_floor = (min_ratio * min(admitted_st0_scores)
+                     if admitted_st0_scores and min_ratio > 0.0 else 0.0)
+        standby = []
+        for row in self.rows:
+            if (row.get('probability', 0.0) > 0.0 and
+                    row.get('slack_seconds', 0.0) > 0.0 and
+                    row['deadline'] > now and
+                    len(row.get('selected') or ()) < len(row.get('members') or ())):
+                cid = row['chain']
+                raw_score = float(row['score'])
+                if (row['stage'] == 0 and st0_floor > 0.0 and
+                        raw_score < st0_floor):
+                    self.v47_counts['standby_low_score_filtered'] += 1
+                    continue
+                boost = (cont_factor if cid in continued_chains else
+                         (inc_factor if cid in incumbent_chains else 1.0))
+                eff_score = raw_score * boost
+                standby.append({
+                    'chain': cid,
+                    'stage': row['stage'],
+                    'deadline': row['deadline'],
+                    'score': raw_score,
+                    'eff_score': eff_score,
+                    'arrival': goal_arrival.get(cid, 0.0),
+                    'critical_min_seconds': row.get('critical_min_seconds'),
+                    'plan_monotonic': now,
+                })
+        standby.sort(key=lambda item: (
+            -item['eff_score'], item['deadline'], item['arrival']))
+        self.standby_goals = standby
+
+    def _fast_track_incumbents(self, groups, live, protected_requests,
+                               capacity, now):
+        """O(1) stage continuation for already-admitted active chains."""
+        if not self.admitted_chains or self.selected is None:
+            return
+        self._prune_admitted_chains(now)
+        if not self.admitted_chains:
+            return
+        live_selected = (set(self.selected) | protected_requests) & live
+        max_seqs = self.scheduler_config.max_num_seqs
+        # Preserve empty_trigger full replan when the working set is empty.
+        if not live_selected or len(live_selected) >= max_seqs:
+            return
+
+        by_cid = {}
+        for group in groups:
+            cid = group.collection_id
+            if cid in self.admitted_chains:
+                by_cid.setdefault(cid, []).append(group)
+
+        candidates = []
+        for cid, cid_groups in by_cid.items():
+            meta = self.policy.chains.get(cid)
+            if (meta is None or meta['finished'] or meta['aborted'] or
+                    meta['deadline'] <= now):
+                continue
+            stage = cid_groups[0].request_info.stage_id
+            if any(g.request_info.stage_id != stage for g in cid_groups):
+                continue
+            pending = [g for g in cid_groups if g.request_id not in live_selected]
+            if not pending:
+                continue
+            has_selected_sibling = len(pending) < len(cid_groups)
+            is_successor_stage = stage > 0 and bool(meta['observed'])
+            if not (is_successor_stage or has_selected_sibling):
+                continue
+            candidates.append((cid, stage, meta, cid_groups, pending))
+
+        if not candidates:
+            return
+
+        candidates.sort(key=lambda item: (
+            -self.admitted_chains[item[0]], item[2]['deadline'], item[0]))
+        cfg = self.ablation
+        use_kv = bool(cfg['enable_kv_budget'])
+        use_cohort = bool(cfg['enable_cohort_admission'])
+        used_kv = sum(self._group_kv_blocks(g) for g in groups
+                      if g.request_id in live_selected)
+
+        for cid, stage, meta, cid_groups, pending in candidates:
+            if len(live_selected) >= max_seqs:
+                break
+            pending.sort(key=lambda g: g.arrival_time)
+            if use_cohort and stage < len(meta['widths']):
+                expected_width = meta['widths'][stage]
+                done_in_stage = len(meta['observed'].get(stage, {}))
+                if len(cid_groups) + done_in_stage < expected_width:
+                    # Wait 1 tick for remaining siblings of this stage to arrive
+                    # so multi-member stages enter atomically as a Cohort.
+                    continue
+            added = []
+            if use_cohort:
+                need_kv = sum(self._group_kv_blocks(g) for g in pending)
+                if (len(live_selected) + len(pending) <= max_seqs and
+                        (not use_kv or used_kv + need_kv <= capacity)):
+                    added = list(pending)
+                    used_kv += need_kv
+            else:
+                for g in pending:
+                    if len(live_selected) + len(added) >= max_seqs:
+                        break
+                    charge = self._group_kv_blocks(g)
+                    if not use_kv or used_kv + charge <= capacity:
+                        added.append(g)
+                        used_kv += charge
+            if added:
+                added_ids = {g.request_id for g in added}
+                self.selected = (set(self.selected) & live) | added_ids
+                live_selected.update(added_ids)
+                score = self.admitted_chains[cid]
+                for g in added:
+                    self.policy.priorities[g.request_id] = (
+                        0, -score, meta['deadline'], g.arrival_time)
+                meta['stage_done_monotonic'] = None
+                self.v47_counts['fast_track_chains'] += 1
+                self.v47_counts['fast_track_members'] += len(added)
+
+    def _in_flight_handoff_slots(self, groups, live_selected, now,
+                                 ttl_seconds=0.12):
+        """Count slots transiently held (<=120ms) for active incumbents' in-flight next stage."""
+        if not self.admitted_chains or not self.ablation['enable_fast_track_continuation']:
+            return 0
+        reserved = 0
+        for cid in self.admitted_chains:
+            meta = self.policy.chains.get(cid)
+            if (meta is None or meta['finished'] or meta['aborted'] or
+                    meta['deadline'] <= now):
+                continue
+            done_ts = meta.get('stage_done_monotonic')
+            if done_ts is None:
+                continue
+            if now - done_ts > ttl_seconds:
+                meta['stage_done_monotonic'] = None
+                continue
+            next_stage = meta.get('next_stage_id')
+            if next_stage is None or next_stage <= 0 or next_stage >= len(meta['widths']):
+                continue
+            prev_w = meta['widths'][next_stage - 1]
+            next_w = meta['widths'][next_stage]
+            done_next = len(meta['observed'].get(next_stage, {}))
+            already_sel = sum(
+                1 for g in groups
+                if g.collection_id == cid and g.request_info.stage_id == next_stage
+                and g.request_id in live_selected)
+            need = max(0, min(prev_w, next_w) - done_next - already_sel)
+            reserved += need
+        return reserved
+
+    def _refill_from_standby(self, groups, live, protected_requests,
+                             capacity, now):
+        """O(k) cached-plan standby promotion when completions free batch slots."""
+        if not self.standby_goals or self.selected is None:
+            return
+        live_selected = (set(self.selected) | protected_requests) & live
+        reserved_handoff = self._in_flight_handoff_slots(
+            groups, live_selected, now)
+        max_seqs = max(0, self.scheduler_config.max_num_seqs - reserved_handoff)
+        if len(live_selected) >= max_seqs:
+            if reserved_handoff:
+                self.v47_counts['handoff_reserved_ticks'] += 1
+            return
+
+        groups_by_cid = {}
+        for group in groups:
+            groups_by_cid.setdefault(group.collection_id, []).append(group)
+
+        cfg = self.ablation
+        use_kv = bool(cfg['enable_kv_budget'])
+        use_cohort = bool(cfg['enable_cohort_admission'])
+        used_kv = sum(self._group_kv_blocks(g) for g in groups
+                      if g.request_id in live_selected)
+
+        remaining = []
+        for entry in self.standby_goals:
+            if len(live_selected) >= max_seqs:
+                remaining.append(entry)
+                continue
+            cid = entry['chain']
+            meta = self.policy.chains.get(cid)
+            if (meta is None or meta['finished'] or meta['aborted'] or
+                    meta['deadline'] <= now):
+                self.v47_counts['standby_expired_skips'] += 1
+                continue
+            cmin = entry.get('critical_min_seconds')
+            if cmin is not None and (meta['deadline'] - now) < cmin:
+                self.v47_counts['standby_infeasible_skips'] += 1
+                continue
+            cid_groups = groups_by_cid.get(cid)
+            if not cid_groups:
+                continue
+            stage = entry['stage']
+            if any(g.request_info.stage_id != stage for g in cid_groups):
+                continue
+            pending = sorted(
+                (g for g in cid_groups if g.request_id not in live_selected),
+                key=lambda g: g.arrival_time)
+            if not pending:
+                continue
+            if use_cohort and stage < len(meta['widths']):
+                expected_width = meta['widths'][stage]
+                done_in_stage = len(meta['observed'].get(stage, {}))
+                if len(cid_groups) + done_in_stage < expected_width:
+                    remaining.append(entry)
+                    continue
+            added = []
+            if use_cohort:
+                need_kv = sum(self._group_kv_blocks(g) for g in pending)
+                if (len(live_selected) + len(pending) <= max_seqs and
+                        (not use_kv or used_kv + need_kv <= capacity)):
+                    added = list(pending)
+                    used_kv += need_kv
+                elif not live_selected:
+                    for g in pending:
+                        if len(added) >= max_seqs:
+                            break
+                        charge = self._group_kv_blocks(g)
+                        if not added or not use_kv or used_kv + charge <= capacity:
+                            added.append(g)
+                            used_kv += charge
+                else:
+                    remaining.append(entry)
+                    continue
+            else:
+                for g in pending:
+                    if len(live_selected) + len(added) >= max_seqs:
+                        break
+                    charge = self._group_kv_blocks(g)
+                    if ((not live_selected and not added) or not use_kv or
+                            used_kv + charge <= capacity):
+                        added.append(g)
+                        used_kv += charge
+                if len(added) < len(pending):
+                    remaining.append(entry)
+            if added:
+                added_ids = {g.request_id for g in added}
+                self.selected = (set(self.selected) & live) | added_ids
+                live_selected.update(added_ids)
+                self.admitted_chains[cid] = entry['score']
+                for g in added:
+                    self.policy.priorities[g.request_id] = (
+                        0, -entry['score'], meta['deadline'], g.arrival_time)
+                self.v47_counts['standby_refill_chains'] += 1
+                self.v47_counts['standby_refill_members'] += len(added)
+        self.standby_goals = remaining
 
     def _decode_token_seconds(self):
         if len(self._decode_intervals) >= 8:
@@ -287,6 +598,8 @@ class NativeChainScheduler(SLOScheduler):
             self.fast_expired_drain = False
             self.drain_key = None
             self.selected = set()
+            self.admitted_chains.clear()
+            self.standby_goals = []
             self.last_plan = (self.policy.num_schedule_count -
                               int(self.ablation['periodic_replan_ticks']))
             self.last_members = None
@@ -301,6 +614,8 @@ class NativeChainScheduler(SLOScheduler):
         self.policy.draining = True
         self.selected = None
         self.rows = []
+        self.admitted_chains.clear()
+        self.standby_goals = []
         key = (self.policy.membership_epoch, tick // 50)
         if key != self.drain_key:
             capacity = (self.block_manager.num_total_gpu_blocks -
@@ -435,6 +750,8 @@ class NativeChainScheduler(SLOScheduler):
         if not live:
             self.selected = set()
             self.rows = []
+            self.admitted_chains.clear()
+            self.standby_goals = []
             self.policy.draining = False
             self.last_members = set()
             self.last_recorded_selected = frozenset()
@@ -463,6 +780,13 @@ class NativeChainScheduler(SLOScheduler):
                         out_len - self._residency_baseline[rid] < q_limit):
                     protected_requests.add(rid)
 
+        capacity = (self.block_manager.num_total_gpu_blocks -
+                    self.block_manager.watermark_blocks)
+        if (cfg['enable_fast_track_continuation'] and
+                cfg['enable_workset_filter'] and not self.policy.draining):
+            self._fast_track_incumbents(
+                groups, live, protected_requests, capacity, now)
+
         tick = self.policy.num_schedule_count
         last_members = self.last_members or set()
         new_groups = [group for group in groups
@@ -477,9 +801,6 @@ class NativeChainScheduler(SLOScheduler):
             if (group.request_info.stage_id > 0 or
                 bool(self.policy.chains.get(group.collection_id, {}).get('observed')))
         ]
-        selected_chains = ({group.collection_id for group in groups
-                            if group.request_id in self.selected}
-                           if self.selected else set())
 
         # D3 streamlined replanning: unified throttled underfull-arrival (root +
         # optional successor, gated by cooldown & underfull working set) +
@@ -504,28 +825,32 @@ class NativeChainScheduler(SLOScheduler):
         replan = (periodic_trigger or empty_trigger or
                   arrival_trigger or init_trigger)
 
-        capacity = (self.block_manager.num_total_gpu_blocks -
-                    self.block_manager.watermark_blocks)
         if replan:
             token_seconds = self._decode_token_seconds()
             goals = (self.policy.goals(groups, now, token_seconds=token_seconds)
                      if groups else [])
+            selected_chains = ({group.collection_id for group in groups
+                                if group.request_id in self.selected}
+                               if self.selected else set())
             continued_chains = {
                 group.collection_id for group in groups
                 if bool(self.policy.chains.get(group.collection_id, {}).get('observed'))
             }
             incumbent_chains = ({group.collection_id for group in self.running} |
-                                selected_chains | continued_chains)
+                                selected_chains)
             self.selected, self.rows = select(
                 goals, capacity, self.scheduler_config.max_num_seqs,
                 self.cache_config.block_size,
                 incumbent_chains=incumbent_chains,
-                incumbent_factor=self.model.incumbent_factor,
+                incumbent_factor=float(cfg['incumbent_density_factor']),
+                continued_chains=continued_chains,
+                continued_incumbent_factor=float(cfg['continued_incumbent_factor']),
                 protected_requests=(protected_requests
                                     if cfg['enable_residency_protection'] else None),
                 use_kv_budget=cfg['enable_kv_budget'],
                 use_cohort=cfg['enable_cohort_admission'])
             self.policy.draining = self.selected is None
+            self._update_plan_caches(goals, incumbent_chains, continued_chains, now)
             self.last_plan = tick
             self.v47_counts['plans'] += 1
             self.v47_counts['underfull_arrival_replans'] += int(arrival_trigger)
@@ -547,6 +872,10 @@ class NativeChainScheduler(SLOScheduler):
                 'rows': self.rows,
             })
             self.decision_id += 1
+        elif (cfg['enable_standby_refill'] and
+              cfg['enable_workset_filter'] and not self.policy.draining):
+            self._refill_from_standby(
+                groups, live, protected_requests, capacity, now)
 
         if not cfg['enable_workset_filter'] or self.policy.draining:
             selected = set(live)

@@ -29,6 +29,7 @@ def _row(goal, chosen, need, admit_tier='rejected'):
 
 def select(goals, capacity, max_seqs, block_size=16, *,
            incumbent_chains=None, incumbent_factor=1.0,
+           continued_chains=None, continued_incumbent_factor=None,
            protected_requests=None, use_kv_budget=True, use_cohort=True):
     charges = {member['request']: blocks(member, block_size)
                for goal in goals for member in goal['members']}
@@ -49,14 +50,24 @@ def select(goals, capacity, max_seqs, block_size=16, *,
     protected_in_goals = bool(selected)
 
     incumbent_set = set(incumbent_chains or ())
+    continued_set = set(continued_chains or ())
     factor = max(1.0, float(incumbent_factor))
+    cont_factor = (max(factor, float(continued_incumbent_factor))
+                   if continued_incumbent_factor is not None else factor)
+
+    def chain_boost(cid):
+        if cid in continued_set:
+            return cont_factor
+        if cid in incumbent_set:
+            return factor
+        return 1.0
 
     positive = [goal for goal in goals
                 if goal['probability'] > 0 and
                 not goal.get('expired', False) and
                 goal.get('slack_seconds', 1.0) > 0]
     ordered = sorted(positive, key=lambda goal: (
-        -(goal['score'] * (factor if goal['chain'] in incumbent_set else 1.0)),
+        -(goal['score'] * chain_boost(goal['chain'])),
         goal['deadline'], goal['arrival']))
 
     rows = {}
