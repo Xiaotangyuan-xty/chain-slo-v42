@@ -1,51 +1,52 @@
-# chain-slo: v46 rebuilt from v45 with two scoped fixes
+# Chain-SLO Scheduler (`ours1_clean`)
 
-Current v46 adds only mixed foreground/chain coexistence and three remaining-work
-boundary fixes: unsubmitted siblings, public-cap-bounded residuals, and full-depth
-donor support. It retains v45's cadence, replan triggers, generated-token leases,
-chain admission and work-conserving drain. No A* budget adapter is installed.
-The pure-chain scheduler and chain admission source are byte-identical to v45.
+Whole-workflow SLO-aware scheduler for multi-stage LLM inference on top of vLLM / JitServe (`Anew` `ef3ab0c` baseline), purified and audited in `stage101`.
 
-- Current implementation and integration: `stage22_v46_v45_minimal_20261105_v1/`
-- Candidate source verification: `python3 verify_v46_freeze.py`
-- Scope verification: `python3 stage22_v46_v45_minimal_20261105_v1/tools/verify_scope.py`
-- Current CPU evidence: `evidence/v46_minimal/`
-- Main metric: complete-chain SLO attainment; no JCT constraint; arrival error<=0.5seconds.
+## Architecture Overview
 
-No GPU experiment has been run for this revised candidate; no performance increase
-is claimed from CPU qualification. The broader candidate at commit `8f12c20` and
-`stage21_v46_controlled_ac_20261104_v1/` is superseded and preserved. Its observed
-30/200 pure-chain replay belongs to that older implementation. Its planned
-18-arm matrix stopped after three replays on an offline empty-class division
-error; formal mixed replays did not start. See `history/v46_superseded_20261105/`.
+`ours1_clean` keeps only empirically verified positive-gain mechanisms across three decoupled layers:
 
-Historical release documentation follows. Use older version tags to verify their original complete snapshots.
+- **D1 — Joint Whole-Workflow Valuation + Pure Frozen Natural-EOS FIT Bank** ([`programs/ours1/chain_forecast.py`](programs/ours1/chain_forecast.py))
+  - Estimates remaining critical path, remaining work, and expected on-time credit density $R^{\text{on}} / W$ jointly across current and future stages.
+  - Uses a 1,024-record frozen natural-EOS FIT donor bank ([`assets/OURS1_FIT_MODEL.json`](assets/OURS1_FIT_MODEL.json), `sha256=a1b0002c263f11af32041dc8ec720a9c323f693459fe08e028f583d3e13ba325`) with automatic domain-level fallback for unseen topologies.
+  - Strictly conditions on empirical surviving donors whenever $\ge 1$ survivor exists; guarded residual backoff applies only when 0 survivors remain.
+  - Zero online donor window and zero cold-start probing (eliminates cache thrash; static waiting cache hit rate reaches 34.9%–77.8% under load).
 
-# chain-slo: v45 frozen snapshot
+- **D2 — Working-Set Admission, Bounded Residency Protection, Short-Horizon KV/Cohort, and Swap-Leak Prevention** ([`programs/ours1/chain_admission.py`](programs/ours1/chain_admission.py), [`programs/ours1/native_chain.py`](programs/ours1/native_chain.py))
+  - Working-set curation (`selected` vs `hidden_waiting`) ranked by D1 expected credit density with incumbent hysteresis (`1.25x`).
+  - Lightweight bounded hard residency protection $P_t$ (`protection_tokens = 32`).
+  - Short-horizon KV logical charging (`blocks(horizon=50)`) and whole-stage sibling Cohort admission.
+  - End-to-end swap-leak prevention: expired/unreachable `RUNNING` chains force `RECOMPUTE` instead of `SWAP`, and already-`SWAPPED` chains that subsequently expire/become unreachable are reclaimed via a `NaiveBlockAllocator`-safe cross-pool CPU block release path (`_reclaim_swapped_group`).
+  - Distinguishes `no_fit_donor` (native fallback) from all-FIT-supported zero-probability states (bounded single-chain best-effort without bypassing working-set filtering).
 
-私有仓库 `Xiaotangyuan-xty/chain-slo-v42` 的 `v45` 分支与 `v45-frozen-2026-11-01` 标签。
-代码、配置、训练图资产和实验轻量证据均从Mac本地整理、提交和push，没有在实验服务器上上传GitHub。
+- **D3 — Streamlined Throttled Replanning** ([`programs/ours1/native_chain.py`](programs/ours1/native_chain.py))
+  - Unified throttled underfull-arrival replanning (`enable_underfull_arrival_replan`, 15-tick cooldown, gated by `len(selected & live) < max_num_seqs`, with separate root/successor telemetry), periodic replanning (`50` ticks), and empty-working-set replanning.
+  - Removes unthrottled per-sibling replan storms, cutting P95 scheduler CPU by **5.6×–6.3×** vs unthrottled replanning and **2.8×–3.4×** vs `Anew`.
+  - Strict configuration key validation (`merge_config`) rejects unknown or obsolete keys with `ValueError`.
 
-v45 根据整链完成收益与剩余工作量排序，使用短期KV预算，将运行保护计入准入预算，并按可见分支特征变化刷新邻居预测缓存。
+## Audited 4-Rate Dual-GPU Results (`stage101`)
 
-| 完整200链并行轮次 | 原生A达标 | v45 C达标 | A/C GPU |
-|---|---:|---:|---|
-| 1 | 12 | 43 | 0/1 |
-| 2 | 9 | 44 | 1/0 |
-| 3 | 14 | 43 | 0/1 |
+Hardware & contract: `Llama-3.1-8B-Instruct`, `H = 1800s` no-drain, same-GPU measured vLLM default capacity `B = 12495` KV blocks, 1 GiB CPU swap, paired identical replay workloads across 4 domains (`bbh`, `mathematics`, `pubmedqa`, `deepresearch`) × 4 topologies (`(1,1,1,1)`, `(1,3,1,1)`, `(2,2,1,1)`, `(3,2,1,1)`). All 8 formal runs passed technical audit (`MAIN_TECHNICAL_GATE = PASS`, `same_cell = True`, `violations = []`).
 
-三轮全部有效，原始客户端记录独立重算一致，C连续获胜；平均JCT较A高18.66%。
-这是同200条已用于开发的链、同seed42到达的重复验证，尚未证明新负载泛化、语义质量等价或v45比v44更强。
-完整输出序列仅372/386/388个请求（各1204）相同；固定长度回放的边界必须保留。
+| Arrival Rate (req/s) | GPU / Roots | `Anew` Credit/s (Timely) | `ours1_clean` Credit/s (Timely) | Gain vs `Anew` | P95 Sched CPU (`Anew` → `ours1_clean`) | Total Sched CPU (`Anew` → `ours1_clean`) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **0.2** | GPU0 / 360 | 2647.13 (338) | 2497.01 (325) | -5.67% | 2.05 ms → 2.33 ms | 35.3 s → 39.7 s |
+| **0.4** | GPU1 / 720 | 2940.06 (402) | **3631.36 (476)** | **+23.51%** | 12.32 ms → **4.39 ms** | 115.7 s → **65.0 s** |
+| **0.6** | GPU0 / 1080 | 2598.63 (410) | **3375.41 (436)** | **+29.89%** | 19.03 ms → **5.60 ms** | 154.9 s → **82.0 s** |
+| **0.8** | GPU1 / 1440 | 2374.75 (419) | **3249.50 (386)** | **+36.84%** | 24.81 ms → **7.41 ms** | 181.6 s → **96.9 s** |
+| **Mean** | — | **2640.14** (1569 total) | **3188.32** (1623 total) | **+20.76%** | — | — |
 
-- 冻结定义：`FREEZE_V45.json`
-- 当前全部源码、模型资产、协议、三轮回执及独立审计：`stage15_stable_chain_v45_parallel_20261101_v2/`
-- 机制入口：任一轮 `round01/programs/native_chain.py`、`chain_admission.py`、`chain_forecast.py`；三轮候选代码完全相同。
-- 完整结果分析：该目录下 `三轮结果分析与独立核验_2026-11-01.md`
-- 已保留启动兼容性失败证据：`history/v45_compatibility_startup_failure/`，不纳入三轮胜负。
+Raw audited summaries are archived in [`results/stage101_MAIN_RESULTS.json`](results/stage101_MAIN_RESULTS.json) and [`results/stage101_MAIN_PAIRS.csv`](results/stage101_MAIN_PAIRS.csv).
 
-在CPU运行 `python3 verify_v45_freeze.py` 核验全部快照、三轮验收源码和已登记基础文件SHA，不启动GPU。
-每轮含25个验收文件，共75个不同路径；基础代码/契约1424个，另3份本地编译.so只登记SHA。
-模型权重、冻结运行环境、外部QRF pickle与性能资产、大型原始运行轨迹未上传；这是完整代码快照，非独立安装包。
-源码中的历史绝对路径和授权原样保留；复现实验应新建attempt、重新验收并确认设备与进程身份，不覆盖已有结果。
-v42/v43/v44标签保持原值。旧版verifier请在对应旧标签使用，本分支README已更新。
+## Repository Layout
+
+- `programs/ours1/` — Core purified scheduler (`chain_forecast.py`, `chain_admission.py`, `native_chain.py`, `install.py`, `__init__.py`).
+- `assets/` — Frozen natural-EOS 1,024-record FIT bank (`OURS1_FIT_MODEL.json`) and disjoint task blocklist (`FIT_BLOCKLIST.json`).
+- `harness/` — Workload builders (`workloads.py`, `build_stage97_data.py`, `generate_fit_bank.py`) and complete paired evaluation/audit runtime (`harness/runtime_pkg/`).
+- `results/` — Audited `stage101` 4-rate paired comparison artifacts.
+
+## Running Unit Tests
+
+```bash
+PYTHONPATH=harness/runtime_pkg:programs python3 -m unittest -v harness/runtime_pkg/test_runtime.py
+```
