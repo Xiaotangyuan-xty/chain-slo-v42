@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import signal
 import socket
 import subprocess
@@ -211,9 +212,19 @@ def main():
     args = ap.parse_args()
     if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
+    # Overload replay deliberately has no connector concurrency cap. A low
+    # inherited SSH limit must not turn GPU waiting into transport errors.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    need(hard == resource.RLIM_INFINITY or hard >= 65536, "insufficient hard file-descriptor limit")
+    if soft != resource.RLIM_INFINITY and soft < 65536:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (65536, hard))
     for key in ("study", "workload", "model", "out"):
         setattr(args, key, getattr(args, key).resolve())
     args.out.mkdir(exist_ok=False)
+    dump(args.out / "TRANSPORT_LIMIT.json", dict(
+        inherited_soft=soft, hard=hard,
+        effective_soft=resource.getrlimit(resource.RLIMIT_NOFILE)[0], request_retries=0,
+    ))
 
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
