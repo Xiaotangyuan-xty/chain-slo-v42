@@ -6,17 +6,21 @@ unchanged. The V1 scheduler subclass lives in
 not patch the installed wheel. It reuses the frozen FIT bank, D1 ranking and
 D2 checks for complete waiting cohorts. Replanning follows queue/membership
 changes and deadline crossings. Admitted stages reserve their successor slots
-for at most 120 ms and fast-track complete successor cohorts. Slot releases
+for at most 120 ms and can fast-track complete successor cohorts during
+that window. After the window, successors still receive the continued-chain
+boost in D2 but have to compete for slots again. Slot releases
 can promote already-scored standby candidates without a full FIT pass. One
 logical admission may span several native chunks/steps; Cohort is not a
 promise of same-step execution.
 
 There is no CPU Swap shim. By default V1 decides what to preempt. The
-experimental `OURS1_V1_PREEMPTION=1` option permits a guarded replacement on
-a full batch when a complete arriving cohort fits and its predicted density,
-after the victims' re-prefill work, beats their incumbent scores. It uses
-native V1 recompute and does not re-admit the victim in the same step. It is
-independent of the fast-track and standby changes.
+`OURS1_V1_PREEMPTION=1` option is the full-policy configuration used for
+the paired validation below. It permits a guarded replacement on a full
+batch when a complete arriving cohort fits and its predicted density,
+after the victims' re-prefill work, beats their incumbent scores. Native
+V1 recompute preserves emitted tokens and the victim stays out of the
+replacement step. This is not a port of the legacy CPU swap budget or
+the legacy full working-set reselection at every replan.
 
 ## CPU checks
 
@@ -67,12 +71,17 @@ than crashing the engine. `OURS1_FIT_PATH` overrides the repo's default FIT bank
 
 For the existing frozen dataset, use `launch_pair.py`. Its native arm uses
 `ours1.v1_replay.ReplayScheduler` (stock scheduling plus the same output
-stopper as Ours1). The stopper strips the private target before admitting
+stopper as Ours1). The launcher pins the repository's frozen FIT bank so
+a shell-level `OURS1_FIT_PATH` cannot silently change the paired experiment.
+The stopper strips the private target before admitting
 the request and never changes the model-runner sampling cap. Only when
 handling emitted tokens does it give V1 the exact output length. The client
 opens a fresh HTTP connection for each member (no retries across a cutoff),
 counts streamed token IDs, validates server usage, and verifies matching
-prompt-token hashes across the two arms. It grades a chain only if it finishes
+prompt-token hashes across the two arms. Offline comparison also checks
+the frozen inputs for requests attempted by both arms (including censored
+requests), verifies stage barriers and recomputes the metrics. It grades
+a chain only if it finishes
 within both its deadline and the no-drain window. Deadline budgets use
 `per-stage SLO × depth` from the dataset and are anchored to planned arrivals.
 
@@ -89,10 +98,21 @@ fixed and `--reverse` to reverse pair order. `--preemption` enables only
 the optional Ours1 recompute policy. Engine-level audit logging is enabled
 for the short smoke, not for timed runs.
 
+The comparator is native vLLM V1 FCFS with the shared exact-length
+hook, **not Anew or the JITServe baseline**. Both arms run synchronous
+eager execution on the same card, so the pair measures this scheduler
+under that execution mode, not the fastest upstream configuration.
+The exact replay reproduces the frozen prompts and token *counts*,
+not the reference text generated in the JITServe run. The no-drain
+credit formula matches JITServe (prompt tokens + 8 × output tokens
+for timely chains), but V1 grades deadlines from the planned arrival
+instead of the client's actual dispatch timestamp.
+
 GPU2 verification: the ten-topology frozen smoke completed all 59 requests
 in each arm with identical prompt-token receipts and exactly the frozen
-lengths. The handoff-enabled smoke recorded 35 fast-track requests,
-3 standby refills and 25 plans reserving handoff slots. These are
+lengths. In the handoff-enabled smoke, 35 requests were named in fast-track
+plans, of which 34 were first dispatched on that path; 3 were first
+dispatched via standby refill and 25 plans reserved handoff slots. These are
 correctness and mechanism checks, not a timed performance result.
 The two-slot recompute probe witnessed one replacement while preserving the
 32-token replacement and both 512-token victim targets.
@@ -102,3 +122,77 @@ fast-track and standby, **without** proactive preemption, matched 650
 completed prompt receipts at the same 134,144-token KV capacity. Native/Ours1
 were 3426.40/4017.61 credit/s and completed 78/94 of 157 roots on time.
 This prefix is a pilot, not an estimate of the full 1800 s workload.
+The reverse-order 300 s pilot with guarded recompute gave
+3426.40/4313.89 credit/s and 78/96 timely roots. The pilot orders and
+transport revisions differed, so the two pilots are not a recompute
+ablation. In the guarded pilot, among 432 successor requests with a
+first-token observation in both arms, median Ours1-minus-native
+time to first token was −6.29 s. This is a matched-subset diagnostic,
+not an isolated fast-track effect. In both pilots, the first-stage
+width-three shape `[3,1]` went
+from four timely roots under native V1 to zero under Ours1 (nine
+roots). Long waits before the first token were the primary symptom in
+the guarded pilot. This shape also had zero timely roots under legacy
+Ours1 on the full trace; the workload and FIT weights were not changed
+to mask the limitation.
+
+## GPU2 migration validation
+
+Timed validation used Llama-3.1-8B-Instruct on one A40, the frozen
+`stage112b_gpu2_mix304030_20261203_v1` study, 32 active slots,
+2,048 batched tokens, and 17,582,522,368 KV bytes (134,144 tokens on each
+arm). The measured scheduler and client were from `5327adb`; the run
+used the same connection limit now set by `68ea1b2`. During the native
+0.6 arm the launcher and client soft limit was raised from 1,024 to
+65,536 before the old limit was approached: at most 322 native request
+intervals were in flight before the change, and the native peak was 785.
+Both traces were audited again with the improved offline comparator.
+
+The complete 1,800 s 0.6 trace (native first, `--preemption` on Ours1)
+had 1,080 arrivals in each arm. Native/Ours1 completed 540/656 chains
+and finished 128/530 on time (11.85%/49.07%). Credit/s was
+934.99/3,844.01 (**4.11×**). The large relative gain is specific to this
+overloaded no-drain setting: native met very few deadlines for chains
+arriving after the opening 300 s. Re-scoring the same raw traces with
+a 300 s cutoff yields 3,461.98/4,338.12 credit/s (+25.31%); native
+met no additional chain deadlines after the 900 s cutoff. Ours1
+emitted fewer raw output tokens (690,090 vs 816,439);
+the gain is in meeting workflow deadlines,
+not model token throughput.
+
+| Chain depth | Arrivals | Native timely | Ours1 timely |
+| ---: | ---: | ---: | ---: |
+| 2 | 108 | 6 | 0 |
+| 3 | 216 | 36 | 100 |
+| 4 | 432 | 48 | 204 |
+| 5 | 108 | 12 | 94 |
+| 6 | 216 | 26 | 132 |
+
+Both arms matched all 4,454 common attempted inputs and all 3,085
+common completed prompt-token receipts; raw traces reproduced the
+credit counts. Median sampled GPU SM clocks were 1,680/1,605 MHz
+and temperature was 77 °C in both arms. Eight of ten topologies gained
+timely completions, but `[3,1]` fell from 6/108 to 0/108 and
+`[3,2,1,1]` fell from 13/108 to 8/108. Both start with a three-member
+stage. For `[3,1]`, 34 native roots got a first token for all three
+first-stage members before the chain deadline vs zero under Ours1.
+Wide root admission under load remains the clearest weakness.
+
+The 300 s 0.8 prefix ran in reverse order (Ours1 first, also with
+`--preemption`). Of 266 arrivals, native/Ours1 completed 52/115
+chains and finished 38/112 on time (14.29%/42.11%). Credit/s
+was 1,634.72/4,360.04 (**2.67×**); 892 common attempted inputs
+and 446 common finished prompt receipts matched. The three- and
+six-stage groups went from 11/55 to 25/55 and 0/42 to 22/42,
+respectively, while `[3,1]` fell from 8/31 to 2/31. This is a
+prefix only and does not estimate the full 0.8 workload.
+
+The raw timed receipts are in run `ours1-vllm034-validation.KGBLwt`
+(`full-0p6/PAIR.json`, `prefix-0p8/PAIR.json`, and each arm's
+`http` trace and server log).
+To recheck a completed pair without GPU usage:
+
+```sh
+python harness/vllm_v1/replay_http.py compare \
+  /path/to/pair/native/http /path/to/pair/ours1/http
+```

@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from replay_http import Stream, build_payload, compare, dump, sha, summarize
+from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
 class ReplayTest(unittest.TestCase):
@@ -43,20 +43,44 @@ class ReplayTest(unittest.TestCase):
     def test_pair_rejects_mutated_timing_or_req_receipt(self):
         with TemporaryDirectory() as directory:
             arms = [Path(directory) / name for name in ("a", "b")]
-            manifest = dict(window_seconds=30, smoke=False, roots=[1])
+            manifest = dict(window_seconds=30, smoke=False, roots=[1, 2], warmup_roots=[])
             req = dict(member=0, prompt_tokens=4, output_tokens=2, cap=8, target=2,
-                       prompt_sha256="prompt", prompt_token_sha256="ids")
+                       prompt_sha256="prompt", prompt_token_sha256="ids",
+                       start=2, first_token=3, end=14, finish_reason="length")
+            partial = dict(req, output_tokens=1, start=20, first_token=21, end=None,
+                           finish_reason=None, prompt_tokens=None, prompt_token_sha256=None)
             raw = [dict(phase="main", collection_id=1, task_id="fixed", topology=[1],
-                        domain="bbh", status="COMPLETE", end=15, deadline=25, stages=[[req]])]
-            for root in arms:
-                root.mkdir()
-                dump(root / "START.json", {"cutoff": 30})
+                        domain="bbh", status="COMPLETE", start=1, end=15, deadline=25, stages=[[req]]),
+                   dict(phase="main", collection_id=2, task_id="censored", topology=[1],
+                        domain="bbh", status="CENSORED", start=19, end=30, deadline=40, stages=[[partial]])]
+
+            def write(root):
+                dump(root / "START.json", dict(manifest, origin=0, cutoff=30))
                 dump(root / "ROOTS.json", raw)
                 result = summarize(manifest, raw, 30)
                 result.update(roots_sha256=sha((root / "ROOTS.json").read_bytes()),
                               start_sha256=sha((root / "START.json").read_bytes()))
                 dump(root / "RESULT.json", result)
+
+            for root in arms:
+                root.mkdir()
+                write(root)
             self.assertEqual(compare(*arms)["same_prompt_receipts"], 1)
+            self.assertEqual(compare(*arms)["same_attempted_inputs"], 2)
             dump(arms[1] / "START.json", {"cutoff": 31})
             with self.assertRaisesRegex(ValueError, "changed replay trace"):
                 compare(*arms)
+            partial["target"] = 3
+            write(arms[1])
+            with self.assertRaisesRegex(ValueError, "attempted inputs differ"):
+                compare(*arms)
+
+    def test_barrier_audit_rejects_successor_before_siblings_finish(self):
+        first = dict(member=0, start=3, first_token=4, end=9,
+                     prompt_sha256="prompt", prompt_token_sha256="ids", prompt_tokens=4,
+                     cap=8, target=2, output_tokens=2, finish_reason="length")
+        second = dict(first, start=8, first_token=10, end=11)
+        root = dict(phase="main", collection_id=1, task_id="fixed", topology=[1, 1],
+                    status="COMPLETE", start=2, end=11, stages=[[first], [second]])
+        with self.assertRaisesRegex(ValueError, "stage barrier"):
+            recorded_requests([root], dict(origin=0, cutoff=30, warmup_roots=[]))

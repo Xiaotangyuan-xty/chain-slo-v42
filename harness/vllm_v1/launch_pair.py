@@ -20,6 +20,7 @@ from replay_http import compare, dump, need, read_json
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+FIT = REPO / "assets" / "OURS1_FIT_MODEL.json"
 SUCCESS = {"FINISHED_LENGTH_CAPPED"}
 
 
@@ -96,6 +97,7 @@ def launch(args, arm):
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1", VLLM_PLUGINS="",
                VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
                TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(REPO / "programs"),
+               OURS1_FIT_PATH=str(FIT),
                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
                OURS1_V1_PREEMPTION="1" if (args.preemption and arm == "ours1") else "0")
     for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
@@ -268,7 +270,7 @@ def main():
             str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted([
                 *(REPO / "programs" / "ours1").glob("*.py"),
-                *HERE.glob("*.py"), REPO / "assets" / "OURS1_FIT_MODEL.json",
+                *HERE.glob("*.py"), FIT,
             ])
             if not path.name.startswith(".")
         }

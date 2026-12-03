@@ -291,6 +291,52 @@ def summarize(manifest, roots, cutoff):
     return dict(gate="PASS", manifest=manifest, metrics=dict(totals))
 
 
+def recorded_requests(roots, start):
+    """Verify stage barriers and separate attempted inputs from native receipts."""
+    keys = set()
+    attempted, finished = {}, {}
+    for root in roots:
+        key = (root["phase"], root["collection_id"])
+        need(key not in keys and key[0] in ("main", "warmup"), "duplicate or invalid trace root")
+        keys.add(key)
+        complete = root["status"] == "COMPLETE"
+        end_limit = start["origin"] if key[0] == "warmup" else start["cutoff"]
+        need((key[0] == "main" and root["status"] == "CENSORED") or
+             (complete and (key[0] == "main" or root["end"] <= end_limit) and
+              len(root["stages"]) == len(root["topology"])),
+             "invalid workflow completion")
+        previous = root["start"]
+        for stage_id, stage in enumerate(root["stages"]):
+            need(stage_id < len(root["topology"]) and len(stage) == root["topology"][stage_id],
+                 "trace stage does not match the workflow topology")
+            ends = []
+            for member, req in enumerate(stage):
+                need(req["member"] == member and 0 <= req["output_tokens"] <= req["target"] <= req["cap"]
+                     and req["target"] > 0,
+                     "invalid trace member or token count")
+                sent, first, end = req["start"], req["first_token"], req["end"]
+                rid = (*key, stage_id, member)
+                if sent is not None:
+                    need(previous <= sent < end_limit, "request violated the stage barrier or cutoff")
+                    attempted[rid] = (root["task_id"], req["prompt_sha256"], req["cap"], req["target"])
+                if end is None:
+                    need(not complete and stage_id == len(root["stages"]) - 1,
+                         "successor or completion after an unfinished stage")
+                    continue
+                need(sent is not None and first is not None and sent <= first <= end <= root["end"]
+                     and end < end_limit and req["finish_reason"] == "length"
+                     and req["output_tokens"] == req["target"]
+                     and req["prompt_tokens"] > 0 and bool(req["prompt_token_sha256"]),
+                     "invalid exact-length or prompt receipt")
+                ends.append(end)
+                finished[rid] = (req["prompt_tokens"], req["prompt_token_sha256"])
+            if ends:
+                previous = max(ends)
+    need({cid for phase, cid in keys if phase == "warmup"} == set(start["warmup_roots"]),
+         "warmup root set changed")
+    return attempted, finished
+
+
 def compare(a, b):
     x, _ = read_json(a / "RESULT.json")
     y, _ = read_json(b / "RESULT.json")
@@ -302,17 +348,17 @@ def compare(a, b):
         start, start_digest = read_json(path / "START.json")
         need(digest == result["roots_sha256"] and start_digest == result["start_sha256"],
              "changed replay trace or start receipt after scoring")
+        need(all(start.get(k) == v for k, v in result["manifest"].items()) and
+             start["origin"] + start["window_seconds"] == start["cutoff"],
+             "start receipt does not match the measurement manifest")
         need(summarize(result["manifest"], roots, start["cutoff"])["metrics"] == result["metrics"],
              "raw root trace does not reproduce metrics")
-        return {
-            (r["phase"], r["collection_id"], i, req["member"]): (
-                r["task_id"], req["prompt_sha256"], req["prompt_token_sha256"], req["cap"], req["target"]
-            )
-            for r in roots for i, stage in enumerate(r["stages"])
-            for req in stage if req.get("prompt_token_sha256")
-        }
+        return recorded_requests(roots, start)
 
-    p, q = receipts(a, x), receipts(b, y)
+    a_input, p = receipts(a, x)
+    b_input, q = receipts(b, y)
+    common_inputs = a_input.keys() & b_input.keys()
+    need(all(a_input[k] == b_input[k] for k in common_inputs), "paired attempted inputs differ")
     overlap = p.keys() & q.keys()
     need(bool(overlap) and all(p[k] == q[k] for k in overlap), "paired prompt token receipts differ")
     if x["manifest"]["smoke"]:
@@ -328,7 +374,8 @@ def compare(a, b):
         by_group[label] = dict(arrived=arow["arrived"], native_timely=arow["timely"],
                                ours1_timely=brow["timely"], native_credit=arow["credit"],
                                ours1_credit=brow["credit"])
-    return dict(gate="PASS", same_prompt_receipts=len(overlap), native=am, ours1=bm,
+    return dict(gate="PASS", same_prompt_receipts=len(overlap), same_attempted_inputs=len(common_inputs),
+                native=am, ours1=bm,
                 relative_credit=relative, manifest=x["manifest"], by_group=by_group)
 
 
