@@ -25,7 +25,7 @@ DEFAULT_CONFIG = {
     'enable_underfull_arrival_replan': True,
     'underfull_arrival_cooldown_ticks': 15,
     'underfull_arrival_include_successors': True,
-    'enable_periodic_replan': True,
+    'enable_periodic_replan': False,
     'periodic_replan_ticks': 50,
     'enable_empty_replan': True,
     'enable_workset_filter': True,

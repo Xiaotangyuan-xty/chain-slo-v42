@@ -1,0 +1,57 @@
+{
+  "cases": [
+    {
+      "B_blocks": 12495,
+      "GPU": 0,
+      "completed": 336,
+      "credit_per_second": 2612.7655555555557,
+      "gate": "PASS",
+      "name": "r0p2_g1_Ours1",
+      "output_tokens_per_second": 199.4611111111111,
+      "rate": 0.2,
+      "scheduler_cpu_P95_ms": 2.3454249499999995,
+      "scheduler_thread_cpu_seconds": 43.947028566,
+      "timely_completed": 336
+    },
+    {
+      "B_blocks": 12495,
+      "GPU": 0,
+      "completed": 522,
+      "credit_per_second": 3552.1188888888887,
+      "gate": "PASS",
+      "name": "r0p6_g3_Ours1",
+      "output_tokens_per_second": 273.9511111111111,
+      "rate": 0.6,
+      "scheduler_cpu_P95_ms": 9.121462599999969,
+      "scheduler_thread_cpu_seconds": 83.75902064899999,
+      "timely_completed": 522
+    },
+    {
+      "B_blocks": 12495,
+      "GPU": 1,
+      "completed": 494,
+      "credit_per_second": 3711.943333333333,
+      "gate": "PASS",
+      "name": "r0p4_g2_Ours1",
+      "output_tokens_per_second": 294.7583333333333,
+      "rate": 0.4,
+      "scheduler_cpu_P95_ms": 4.8893745999999565,
+      "scheduler_thread_cpu_seconds": 68.329035063,
+      "timely_completed": 494
+    },
+    {
+      "B_blocks": 12495,
+      "GPU": 1,
+      "completed": 533,
+      "credit_per_second": 3353.718888888889,
+      "gate": "PASS",
+      "name": "r0p8_g4_Ours1",
+      "output_tokens_per_second": 260.5855555555556,
+      "rate": 0.8,
+      "scheduler_cpu_P95_ms": 12.682801599999998,
+      "scheduler_thread_cpu_seconds": 93.65180205300001,
+      "timely_completed": 533
+    }
+  ],
+  "gate": "PASS"
+}
