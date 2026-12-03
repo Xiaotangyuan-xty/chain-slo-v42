@@ -507,6 +507,7 @@ class RuntimeTests(unittest.TestCase):
             'enable_fast_track_continuation', 'enable_standby_refill',
             'standby_min_score_ratio', 'incumbent_density_factor',
             'continued_incumbent_factor',
+            'include_future_work', 'include_future_critical',
             'masked_widths',
         }
         for spec in ABLATION_SPECS:

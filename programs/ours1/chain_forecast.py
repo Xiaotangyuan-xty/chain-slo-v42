@@ -35,13 +35,16 @@ class StageForecaster:
     """Frozen natural-EOS donor forecaster with exact-topology retrieval and domain fallback."""
 
     def __init__(self, model=None, future_cache_capacity=8192,
-                 static_cache_capacity=4096, *, masked_widths=None):
+                 static_cache_capacity=4096, *, masked_widths=None,
+                 include_future_work=True, include_future_critical=True):
         self.model = dict(DEFAULT_MODEL)
         self.model.update(model or {})
         self.records = list(self.model.get('records', []))
         self.fit_records = self.records
         self.masked_widths = {tuple(int(w) for w in item)
                               for item in (masked_widths or ())}
+        self.include_future_work = bool(include_future_work)
+        self.include_future_critical = bool(include_future_critical)
         self.k = int(self.model['neighbors'])
         self.prefill_unit = float(self.model['prefill_tokens_per_decode_unit'])
         self.gap_units = float(self.model['interstage_gap_decode_units'])
@@ -86,7 +89,8 @@ class StageForecaster:
         value.fit_path = path
         return value
 
-    def fork(self, *, masked_widths=None):
+    def fork(self, *, masked_widths=None, include_future_work=None,
+             include_future_critical=None):
         value = type(self)(
             self.model,
             future_cache_capacity=self.future_cache_capacity,
@@ -94,6 +98,12 @@ class StageForecaster:
             masked_widths=(
                 self.masked_widths if masked_widths is None
                 else masked_widths),
+            include_future_work=(
+                self.include_future_work if include_future_work is None
+                else include_future_work),
+            include_future_critical=(
+                self.include_future_critical if include_future_critical is None
+                else include_future_critical),
         )
         value.fit_path = self.fit_path
         value.fit_sha256 = self.fit_sha256
@@ -264,9 +274,10 @@ class StageForecaster:
             current.append(max(remaining, default=0.))
             future_work, future_critical, future_credit = \
                 self.future_components(row, stage, meta['widths'], cap)
-            work.append(work_now + future_work)
-            critical_units.append(self.factor * (critical_now + future_critical) +
-                                  self.guard_units)
+            work.append(work_now + (future_work if self.include_future_work else 0.0))
+            critical_units.append(
+                self.factor * (critical_now + (future_critical if self.include_future_critical else 0.0)) +
+                self.guard_units)
             credits.append(credit + future_credit)
         mean_work = max(1., sum(work) / len(work))
         return (

@@ -31,7 +31,7 @@ DEFAULT_CONFIG = {
     'enable_workset_filter': True,
     'enable_kv_budget': True,
     'enable_cohort_admission': True,
-    'enable_residency_protection': True,
+    'enable_residency_protection': False,
     'protection_tokens': 32,
     'enable_swap_leak_fix': True,
     'enable_fast_track_continuation': True,
@@ -39,6 +39,8 @@ DEFAULT_CONFIG = {
     'standby_min_score_ratio': 0.85,
     'incumbent_density_factor': 1.50,
     'continued_incumbent_factor': 2.00,
+    'include_future_work': True,
+    'include_future_critical': True,
     'masked_widths': [],
 }
 
@@ -238,12 +240,17 @@ class NativeChainScheduler(SLOScheduler):
         self.ablation = cfg
         self.model = self.fit_model.fork(
             masked_widths=cfg.get('masked_widths') or None,
+            include_future_work=bool(cfg.get('include_future_work', True)),
+            include_future_critical=bool(cfg.get('include_future_critical', True)),
         )
         self.policy = ChainCompletionPolicy(self.model)
         self.selected = set()
         self.rows = []
         self.last_plan = -int(cfg['periodic_replan_ticks'])
         self.last_members = None
+        self.last_planned_members = None
+        self._last_plan_selected_live_count = 0
+        self._standby_filtered_present = False
         self.last_recorded_selected = None
         self.base_max_num_seqs = self.scheduler_config.max_num_seqs
         self.fast_expired_drain = False
@@ -280,6 +287,7 @@ class NativeChainScheduler(SLOScheduler):
         if self.selected is None:
             self.admitted_chains.clear()
             self.standby_goals = []
+            self._standby_filtered_present = False
             return
         self._prune_admitted_chains(now)
         live_row_cids = {row['chain'] for row in self.rows}
@@ -315,6 +323,7 @@ class NativeChainScheduler(SLOScheduler):
         st0_floor = (min_ratio * min(admitted_st0_scores)
                      if admitted_st0_scores and min_ratio > 0.0 else 0.0)
         standby = []
+        filtered_any = False
         for row in self.rows:
             if (row.get('probability', 0.0) > 0.0 and
                     row.get('slack_seconds', 0.0) > 0.0 and
@@ -325,6 +334,7 @@ class NativeChainScheduler(SLOScheduler):
                 if (row['stage'] == 0 and st0_floor > 0.0 and
                         raw_score < st0_floor):
                     self.v47_counts['standby_low_score_filtered'] += 1
+                    filtered_any = True
                     continue
                 boost = (cont_factor if cid in continued_chains else
                          (inc_factor if cid in incumbent_chains else 1.0))
@@ -342,6 +352,7 @@ class NativeChainScheduler(SLOScheduler):
         standby.sort(key=lambda item: (
             -item['eff_score'], item['deadline'], item['arrival']))
         self.standby_goals = standby
+        self._standby_filtered_present = filtered_any
 
     def _fast_track_incumbents(self, groups, live, protected_requests,
                                capacity, now):
@@ -422,6 +433,8 @@ class NativeChainScheduler(SLOScheduler):
                 added_ids = {g.request_id for g in added}
                 self.selected = (set(self.selected) & live) | added_ids
                 live_selected.update(added_ids)
+                if self.last_planned_members is not None:
+                    self.last_planned_members.update(added_ids)
                 score = self.admitted_chains[cid]
                 for g in added:
                     self.policy.priorities[g.request_id] = (
@@ -603,6 +616,9 @@ class NativeChainScheduler(SLOScheduler):
             self.last_plan = (self.policy.num_schedule_count -
                               int(self.ablation['periodic_replan_ticks']))
             self.last_members = None
+            self.last_planned_members = None
+            self._last_plan_selected_live_count = 0
+            self._standby_filtered_present = False
             self.v47_counts['expired_drain_exits'] += 1
 
     def _expired_drain(self, groups, live, tick):
@@ -616,6 +632,9 @@ class NativeChainScheduler(SLOScheduler):
         self.rows = []
         self.admitted_chains.clear()
         self.standby_goals = []
+        self.last_planned_members = None
+        self._last_plan_selected_live_count = 0
+        self._standby_filtered_present = False
         key = (self.policy.membership_epoch, tick // 50)
         if key != self.drain_key:
             capacity = (self.block_manager.num_total_gpu_blocks -
@@ -754,6 +773,9 @@ class NativeChainScheduler(SLOScheduler):
             self.standby_goals = []
             self.policy.draining = False
             self.last_members = set()
+            self.last_planned_members = None
+            self._last_plan_selected_live_count = 0
+            self._standby_filtered_present = False
             self.last_recorded_selected = frozenset()
             result = self._schedule_chunked_prefill()
             self._mark_ignored(result)
@@ -788,9 +810,14 @@ class NativeChainScheduler(SLOScheduler):
                 groups, live, protected_requests, capacity, now)
 
         tick = self.policy.num_schedule_count
-        last_members = self.last_members or set()
+        # Track arrivals relative to the last EXECUTED full plan (not last tick)
+        # so arrivals during cooldown or while full are never silently dropped
+        # once cooldown expires and batch capacity frees up.
+        planned_members = (self.last_planned_members
+                           if self.last_planned_members is not None
+                           else set())
         new_groups = [group for group in groups
-                      if group.request_id not in last_members]
+                      if group.request_id not in planned_members]
         new_root_groups = [
             group for group in new_groups
             if (group.request_info.stage_id == 0 and
@@ -802,18 +829,28 @@ class NativeChainScheduler(SLOScheduler):
                 bool(self.policy.chains.get(group.collection_id, {}).get('observed')))
         ]
 
-        # D3 streamlined replanning: unified throttled underfull-arrival (root +
-        # optional successor, gated by cooldown & underfull working set) +
-        # periodic=50 + empty. Unthrottled per-sibling replan storms are removed.
+        # D3 event-driven replanning: throttled underfull-arrival (retaining
+        # unplanned arrivals across cooldown/full-batch ticks) + one-shot
+        # standby-exhaustion guard + empty-working-set + optional periodic.
         eligible_new = (new_groups if cfg['underfull_arrival_include_successors']
                         else new_root_groups)
-        arrival = self.last_members is not None and bool(eligible_new)
-        underfull_arrival = (
-            arrival and
-            tick - self.last_plan >= int(cfg['underfull_arrival_cooldown_ticks']) and
-            (not self.selected or
-             len(self.selected & live) < self.scheduler_config.max_num_seqs))
-        arrival_trigger = cfg['enable_underfull_arrival_replan'] and underfull_arrival
+        live_selected_count = (len(self.selected & live)
+                               if self.selected else 0)
+        underfull = (not self.selected or
+                     live_selected_count < self.scheduler_config.max_num_seqs)
+        cooldown_ready = (
+            tick - self.last_plan >= int(cfg['underfull_arrival_cooldown_ticks']))
+        arrival = self.last_planned_members is not None and bool(eligible_new)
+        underfull_arrival = arrival and cooldown_ready and underfull
+        standby_exhausted = (
+            self._standby_filtered_present and
+            not self.standby_goals and
+            cooldown_ready and underfull and
+            live_selected_count < len(live) and
+            live_selected_count < self._last_plan_selected_live_count)
+        arrival_trigger = (
+            cfg['enable_underfull_arrival_replan'] and
+            (underfull_arrival or standby_exhausted))
         periodic_trigger = (
             cfg['enable_periodic_replan'] and
             tick - self.last_plan >= int(cfg['periodic_replan_ticks']))
@@ -852,8 +889,13 @@ class NativeChainScheduler(SLOScheduler):
             self.policy.draining = self.selected is None
             self._update_plan_caches(goals, incumbent_chains, continued_chains, now)
             self.last_plan = tick
+            self.last_planned_members = set(live)
+            self._last_plan_selected_live_count = (
+                len(self.selected & live) if self.selected is not None else len(live))
             self.v47_counts['plans'] += 1
             self.v47_counts['underfull_arrival_replans'] += int(arrival_trigger)
+            if standby_exhausted and not underfull_arrival:
+                self.v47_counts['standby_exhausted_replans'] += 1
             if arrival_trigger:
                 self.v47_counts['underfull_root_arrival_replans'] += int(
                     bool(new_root_groups))
