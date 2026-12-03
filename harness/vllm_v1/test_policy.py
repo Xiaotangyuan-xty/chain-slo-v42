@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from pathlib import Path
 import unittest
 
@@ -22,10 +23,20 @@ def view(rid, *, prompt=32, generated=0, computed=0, cap=40):
 
 
 class MockForecaster:
+    calls = 0
+    prefill_unit = 256
+
+    def __init__(self):
+        self.stats = Counter()
+
     def estimate(self, meta, stage, views, slack, token_seconds):
+        self.calls += 1
+        self.stats["estimate_calls"] += 1
         self.last = meta, stage, views, slack
         score = sum(v["prompt"] for v in views) / len(views)
-        return dict(probability=1.0, score=score, slack_seconds=slack)
+        return dict(probability=1.0, score=score, slack_seconds=slack,
+                    current_remaining_tokens=64, remaining_work=100,
+                    expected_credited_tokens=100 * score, supported=True)
 
 
 class PolicyTests(unittest.TestCase):
@@ -36,10 +47,10 @@ class PolicyTests(unittest.TestCase):
     def bind(self, rid, m):
         self.planner.register(rid, m, now=NOW, wall_now=WALL)
 
-    def plan(self, waits, running=(), *, slots=3, free=50, now=NOW):
+    def plan(self, waits, running=(), *, slots=3, free=50, now=NOW, reuse_standby=False):
         return self.planner.plan(
             waits, running, slots=slots, free_blocks=free, block_size=16,
-            now=now, token_seconds=0.05,
+            now=now, token_seconds=0.05, reuse_standby=reuse_standby,
         )
 
     def finish(self, rid, success=True):
@@ -122,6 +133,55 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(unbudgeted[0] - budgeted[0], 380)
         self.assertAlmostEqual(unbudgeted[1] - budgeted[1], 380)
         self.assertAlmostEqual(unbudgeted[2] - budgeted[2], 8 * 380)
+
+    def test_stage_handoff_reserves_then_fast_tracks_whole_cohort(self):
+        self.bind("a", member("a", widths=(1, 2)))
+        self.bind("b", member("b", widths=(1,)))
+        plan = self.plan([view("a", prompt=40), view("b")], slots=1)
+        self.planner.record_dispatch("a", plan.admitted_scores["a"])
+        self.planner.finish("a", succeeded=True, prompt=40, generated=8, now=NOW)
+        held = self.plan([view("b")], slots=1)
+        self.assertEqual(held.visible, ())
+        self.assertEqual(held.handoff_reserved, 1)
+        self.assertAlmostEqual(held.refresh_at, NOW + 0.12)
+        self.bind("a1", member("a", widths=(1, 2), stage=1))
+        partial = self.plan([view("b"), view("a1")], slots=2, now=NOW + 0.01)
+        self.assertNotIn("a1", partial.visible)
+        self.bind("a2", member("a", widths=(1, 2), stage=1, index=1))
+        full = self.plan([view("b"), view("a1"), view("a2")], slots=2, now=NOW + 0.02)
+        self.assertEqual(full.visible, ("a1", "a2"))
+        self.assertEqual(full.fast_track, ("a1", "a2"))
+
+    def test_handoff_expires_and_refill_reuses_forecast(self):
+        self.bind("a", member("a", widths=(1, 2)))
+        self.bind("b", member("b", widths=(1,)))
+        first = self.plan([view("a", prompt=36), view("b")], slots=1)
+        self.assertEqual(first.visible, ("a",))
+        self.planner.record_dispatch("a", first.admitted_scores["a"])
+        self.planner.finish("a", succeeded=True, prompt=36, generated=8, now=NOW)
+        previous_calls = self.forecaster.calls
+        after = self.plan([view("b")], slots=1, now=NOW + 0.13, reuse_standby=True)
+        self.assertEqual(after.visible, ("b",))
+        self.assertEqual(after.standby_refill, ("b",))
+        self.assertEqual(after.handoff_reserved, 0)
+        self.assertEqual(self.forecaster.calls, previous_calls)
+
+    def test_recompute_displacement_requires_whole_beneficial_replacement(self):
+        for rid in ("r1", "r2"):
+            self.bind(rid, member(rid, widths=(1,)))
+        self.bind("a", member("wait", widths=(2,)))
+        running = [view("r1"), view("r2")]
+        args = dict(native_blocks={"r1": 2, "r2": 2}, free_blocks=100, block_size=16,
+                    now=NOW, token_seconds=0.05)
+        self.assertIsNone(self.planner.propose_displacement([view("a")], running, **args))
+        self.bind("b", member("wait", widths=(2,), index=1))
+        self.assertIsNone(self.planner.propose_displacement([view("a"), view("b")], running, **args))
+        move = self.planner.propose_displacement(
+            [view("a", prompt=200), view("b", prompt=200)], running, **args,
+        )
+        self.assertEqual(set(move.victims), {"r1", "r2"})
+        self.assertEqual(set(move.replacement), {"a", "b"})
+        self.assertGreater(move.effective_score, move.victim_floor)
 
 
 if __name__ == "__main__":

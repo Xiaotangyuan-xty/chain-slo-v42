@@ -1,0 +1,369 @@
+"""Replay an existing audited frozen workload against one vLLM V1 arm."""
+
+import argparse
+import asyncio
+from collections import defaultdict
+import hashlib
+import json
+import math
+from pathlib import Path
+import time
+from urllib.parse import urlsplit
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_json(path):
+    raw = path.read_bytes()
+    return json.loads(raw), sha(raw)
+
+
+def dump(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def load(study, workload_path, requested_window, smoke):
+    freeze, freeze_sha = read_json(study / "REPLAY_FREEZE.json")
+    need(freeze["gate"] == "PASS", "frozen reference did not pass its audit")
+    work, work_sha = read_json(workload_path)
+    need(work["N"] == len(work["main"]), "workload N does not match its list of roots")
+    tasks = {}
+    for path in sorted((study / "data/replay/data/prepared").glob("*.json")):
+        if not path.stem.endswith(("_formal", "_warmup")):
+            continue
+        rows, digest = read_json(path)
+        need(digest == freeze["files"][str(path.relative_to(study))], f"changed replay file: {path.name}")
+        for row in rows:
+            need(row["id"] not in tasks and row["frozen_replay"], "duplicate or live task in replay")
+            tasks[row["id"]] = row
+
+    def check_root(job):
+        task = tasks[job["task_id"]]
+        stages = task["replay_stages"]
+        need([len(s) for s in stages] == job["stage_widths"] and
+             bool(stages) and all(stages) and task["domain"] == job["domain"],
+             "frozen workflow graph or domain mismatch")
+        need(math.isfinite(job["received_slo"][2]) and job["received_slo"][2] > 0, "invalid SLO")
+        for stage in stages:
+            cap = stage[0]["generation_cap"]
+            need(type(cap) is int and cap > 0, "invalid generation cap")
+            for entry in stage:
+                n = entry["output_tokens"]
+                need(entry["generation_cap"] == cap and type(n) is int and 1 <= n <= cap,
+                     "nonuniform stage cap or invalid replay target")
+                need(sha(entry["prompt"].encode()) == entry["prompt_sha256"], "changed frozen prompt")
+        return stages
+
+    window = work["H"] if requested_window is None else requested_window
+    need(math.isfinite(window) and 0 < window <= work["H"], "window must be within the workload")
+    main, seen_ids = [], set()
+    offset = -1
+    for job in work["main"]:
+        t = job["arrival_offset_seconds"]
+        need(math.isfinite(t) and 0 <= t < work["H"] and t >= offset, "bad arrival sequence")
+        offset = t
+        cid = job["collection_id"]
+        need(cid not in seen_ids, "duplicate workload root")
+        seen_ids.add(cid)
+        if t < window:
+            main.append((job, check_root(job)))
+    warmup = [(j, check_root(j)) for j in work.get("warmup", ())]
+    if smoke:
+        # Take one actual frozen root of each shape in the window, but submit
+        # them together enough to exercise Cohort under a small slot budget.
+        choices = {}
+        for job, stages in main:
+            choices.setdefault(tuple(job["stage_widths"]), (job, stages))
+        main = [
+            ({**j, "arrival_offset_seconds": 0.1 * i}, stages)
+            for i, (j, stages) in enumerate(choices.values())
+        ]
+        warmup = []
+    need(bool(main), "no roots in the selected window")
+    manifest = dict(workload_sha256=work_sha, freeze_sha256=freeze_sha,
+                    seed=work["seed"], source_rate=work["rate"], window_seconds=window,
+                    smoke=smoke,
+                    roots=[j["collection_id"] for j, _ in main],
+                    warmup_roots=[j["collection_id"] for j, _ in warmup])
+    return main, warmup, manifest
+
+
+def build_payload(model, chain, stages, domain, stage, member, deadline):
+    entry = stages[stage][member]
+    cap, target = entry["generation_cap"], entry["output_tokens"]
+    metadata = dict(chain_id=chain, domain=domain, stage_widths=[len(s) for s in stages],
+                    stage=stage, member=member, deadline_unix_s=deadline,
+                    generation_caps=[s[0]["generation_cap"] for s in stages])
+    return dict(model=model, prompt=entry["prompt"], max_tokens=cap, temperature=0,
+                seed=42 + int(member) + 100 * stage, ignore_eos=True, stream=True,
+                return_token_ids=True, stream_options={"include_usage": True},
+                vllm_xargs={"ours1": json.dumps(metadata, separators=(",", ":")),
+                            "ours1_replay_target": target})
+
+
+class Stream:
+    """Count model tokens, not detokenized text; retain partial counts at cutoff."""
+
+    def __init__(self, row):
+        self.row = row
+        self.done = False
+        self.tokens = []
+        self.prompt = None
+        self.usage = None
+
+    def feed(self, raw, stamp):
+        line = raw.strip()
+        if not line or line.startswith(b":"):
+            return
+        need(line.startswith(b"data:"), "unexpected completion-stream framing")
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            self.done = True
+            return
+        event = json.loads(data)
+        if "error" in event:
+            raise ValueError("engine emitted an error: " + str(event["error"])[:256])
+        if event.get("usage") is not None:
+            self.usage = event["usage"]
+        for choice in event.get("choices", ()):
+            need(choice.get("index") == 0, "multiple choices in a one-request replay")
+            ids = choice.get("prompt_token_ids")
+            if ids is not None:
+                need(self.prompt is None or ids == self.prompt, "prompt ID sequence changed midstream")
+                self.prompt = ids
+            delta = choice.get("token_ids") or ()
+            if delta:
+                need(not self.row["finish_reason"], "token received after terminal choice")
+                if not self.tokens:
+                    self.row["first_token"] = stamp
+                self.tokens.extend(delta)
+            if choice.get("finish_reason"):
+                self.row["finish_reason"] = choice["finish_reason"]
+        self.row["output_tokens"] = len(self.tokens)
+        need(len(self.tokens) <= self.row["target"], "replay target overshot")
+
+    def finalize(self):
+        need(self.done and self.row["finish_reason"] == "length", "missing exact-length terminal response")
+        need(self.usage is not None and self.prompt is not None, "missing native prompt or usage receipt")
+        need(self.usage["prompt_tokens"] == len(self.prompt) and
+             self.usage["completion_tokens"] == len(self.tokens) == self.row["target"],
+             "prompt or completion tokens differ from wire usage")
+        self.row["prompt_tokens"] = len(self.prompt)
+        self.row["prompt_token_sha256"] = sha(json.dumps(self.prompt, separators=(",", ":")).encode())
+
+
+async def replay(url, model, main, warmup, manifest, out):
+    import aiohttp
+
+    def now():
+        return time.monotonic()
+
+    roots = []
+    cutoff = math.inf
+    origin = wall = None
+    timeout = aiohttp.ClientTimeout(total=None, connect=15)
+    # No client-side queueing or reuse of idle sockets. In a fan-out stage,
+    # a short sibling's connection can hit the server keepalive timeout
+    # exactly when the next stage starts after the slow sibling finishes.
+    async with aiohttp.ClientSession(
+        timeout=timeout, connector=aiohttp.TCPConnector(limit=0, force_close=True)
+    ) as session:
+        async def run_root(job, stages, phase):
+            cid = job["collection_id"]
+            planned = origin + job["arrival_offset_seconds"] if phase == "main" else now()
+            await asyncio.sleep(max(0, planned - now()))
+            if now() >= cutoff:
+                return
+            budget = job["received_slo"][2] * len(stages)
+            chain = f"v1-{manifest['seed']}-{phase}-{cid}"
+            deadline = planned + budget
+            deadline_unix = wall + (deadline - origin) if phase == "main" else time.time() + budget
+            root = dict(collection_id=cid, chain_id=chain, task_id=job["task_id"],
+                        phase=phase, domain=job["domain"], topology=job["stage_widths"],
+                        planned=planned, start=now(), deadline=deadline, stages=[],
+                        status="RUNNING")
+            roots.append(root)
+
+            async def run_member(sid, member, row):
+                payload = build_payload(model, chain, stages, job["domain"], sid, member, deadline_unix)
+                stream = Stream(row)
+                row["start"] = now()
+                async with session.post(url, json=payload) as res:
+                    if res.status != 200:
+                        body = (await res.content.read(256)).decode(errors="replace")
+                        raise ValueError(f"HTTP {res.status}: {body}")
+                    async for line in res.content:
+                        stamp = now()
+                        if stamp >= cutoff:
+                            raise asyncio.CancelledError
+                        stream.feed(line, stamp)
+                stream.finalize()
+                row["end"] = now()
+
+            try:
+                for sid, stage in enumerate(stages):
+                    if now() >= cutoff:
+                        root["status"] = "CENSORED"
+                        return
+                    entries = [
+                        dict(member=i, prompt_sha256=e["prompt_sha256"], cap=e["generation_cap"],
+                             target=e["output_tokens"], output_tokens=0, prompt_tokens=None,
+                             first_token=None, start=None, end=None, finish_reason=None)
+                        for i, e in enumerate(stage)
+                    ]
+                    root["stages"].append(entries)
+                    async with asyncio.TaskGroup() as group:
+                        for i, row in enumerate(entries):
+                            group.create_task(run_member(sid, i, row))
+                    # An internally canceled member may not propagate from a
+                    # TaskGroup; never translate that into a completed barrier.
+                    if any(row["end"] is None or row["end"] >= cutoff for row in entries):
+                        root["status"] = "CENSORED"
+                        return
+                root["status"] = "COMPLETE"
+            except asyncio.CancelledError:
+                root["status"] = "CENSORED"
+                raise
+            except Exception as exc:
+                root.update(status="ERROR", error=repr(exc))
+                raise
+            finally:
+                root["end"] = now()
+
+        try:
+            for job, stages in warmup:
+                await asyncio.wait_for(run_root(job, stages, "warmup"), timeout=180)
+            origin, wall = now(), time.time()
+            cutoff = origin + manifest["window_seconds"]
+            dump(out / "START.json", dict(origin=origin, cutoff=cutoff, **manifest))
+            pending = [asyncio.create_task(run_root(j, s, "main")) for j, s in main]
+            try:
+                done, _ = await asyncio.wait(pending, timeout=max(0, cutoff - now()),
+                                             return_when=asyncio.FIRST_EXCEPTION)
+                for task in done:
+                    if not task.cancelled():
+                        task.result()
+                if not manifest["smoke"]:
+                    await asyncio.sleep(max(0, cutoff - now()))
+            finally:
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            dump(out / "ROOTS.json", roots)
+
+    return summarize(manifest, roots, cutoff)
+
+
+def summarize(manifest, roots, cutoff):
+    main = [r for r in roots if r["phase"] == "main"]
+    window = manifest["window_seconds"]
+    need(sorted(r["collection_id"] for r in main) == sorted(manifest["roots"]), "arrival set changed")
+    if manifest["smoke"]:
+        need(all(r["status"] == "COMPLETE" and r["end"] < cutoff for r in main),
+             "the frozen replay smoke must finish all its roots")
+    totals = defaultdict(lambda: dict(arrived=0, timely=0, complete=0, credit=0, emitted_tokens=0))
+    for root in main:
+        need(root["status"] in ("COMPLETE", "CENSORED"), "technical errors in root trace")
+        complete = root["status"] == "COMPLETE" and root["end"] < cutoff
+        timely = complete and root["end"] <= root["deadline"]
+        rows = [r for s in root["stages"] for r in s]
+        credit = sum(r["prompt_tokens"] + 8 * r["output_tokens"] for r in rows) if timely else 0
+        for key in ("all", "depth:" + str(len(root["topology"])),
+                    "topology:" + ",".join(map(str, root["topology"])), "domain:" + root["domain"]):
+            values = totals[key]
+            values["arrived"] += 1
+            values["timely"] += timely
+            values["complete"] += complete
+            values["credit"] += credit
+            values["emitted_tokens"] += sum(r["output_tokens"] for r in rows)
+    for values in totals.values():
+        values["credit_per_second"] = None if manifest["smoke"] else values["credit"] / window
+        values["timely_rate"] = values["timely"] / values["arrived"]
+    return dict(gate="PASS", manifest=manifest, metrics=dict(totals))
+
+
+def compare(a, b):
+    x, _ = read_json(a / "RESULT.json")
+    y, _ = read_json(b / "RESULT.json")
+    need(x["gate"] == y["gate"] == "PASS" and x["manifest"] == y["manifest"],
+         "paired arms did not replay the same frozen workload")
+
+    def receipts(path, result):
+        roots, digest = read_json(path / "ROOTS.json")
+        start, start_digest = read_json(path / "START.json")
+        need(digest == result["roots_sha256"] and start_digest == result["start_sha256"],
+             "changed replay trace or start receipt after scoring")
+        need(summarize(result["manifest"], roots, start["cutoff"])["metrics"] == result["metrics"],
+             "raw root trace does not reproduce metrics")
+        return {
+            (r["phase"], r["collection_id"], i, req["member"]): (
+                r["task_id"], req["prompt_sha256"], req["prompt_token_sha256"], req["cap"], req["target"]
+            )
+            for r in roots for i, stage in enumerate(r["stages"])
+            for req in stage if req.get("prompt_token_sha256")
+        }
+
+    p, q = receipts(a, x), receipts(b, y)
+    overlap = p.keys() & q.keys()
+    need(bool(overlap) and all(p[k] == q[k] for k in overlap), "paired prompt token receipts differ")
+    if x["manifest"]["smoke"]:
+        need(p.keys() == q.keys(), "the smoke arms did not finish all the same requests")
+    am, bm = x["metrics"]["all"], y["metrics"]["all"]
+    relative = (bm["credit"] / am["credit"] - 1) if am["credit"] else None
+    by_group = {}
+    for label, arow in x["metrics"].items():
+        if label == "all":
+            continue
+        brow = y["metrics"][label]
+        need(arow["arrived"] == brow["arrived"], f"paired group count differs: {label}")
+        by_group[label] = dict(arrived=arow["arrived"], native_timely=arow["timely"],
+                               ours1_timely=brow["timely"], native_credit=arow["credit"],
+                               ours1_credit=brow["credit"])
+    return dict(gate="PASS", same_prompt_receipts=len(overlap), native=am, ours1=bm,
+                relative_credit=relative, manifest=x["manifest"], by_group=by_group)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    op = ap.add_subparsers(dest="action", required=True)
+    run = op.add_parser("run")
+    run.add_argument("--study", required=True, type=Path, help="legacy frozen study root")
+    run.add_argument("--workload", required=True, type=Path)
+    run.add_argument("--out", required=True, type=Path)
+    run.add_argument("--model", required=True)
+    run.add_argument("--url", required=True, help="HTTP loopback server origin")
+    run.add_argument("--window", type=float)
+    run.add_argument("--smoke", action="store_true")
+    pair = op.add_parser("compare")
+    pair.add_argument("native", type=Path)
+    pair.add_argument("ours1", type=Path)
+    args = ap.parse_args()
+    if args.action == "compare":
+        print(json.dumps(compare(args.native, args.ours1), indent=2))
+        return
+    parsed = urlsplit(args.url)
+    if (parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
+            or parsed.username or parsed.password or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment):
+        ap.error("--url must be an HTTP loopback origin")
+    plan, warmup, manifest = load(args.study, args.workload, args.window, args.smoke)
+    args.out.mkdir(exist_ok=False)
+    result = asyncio.run(replay(args.url.rstrip("/") + "/v1/completions",
+                                args.model, plan, warmup, manifest, args.out))
+    result["roots_sha256"] = sha((args.out / "ROOTS.json").read_bytes())
+    result["start_sha256"] = sha((args.out / "START.json").read_bytes())
+    dump(args.out / "RESULT.json", result)
+    print(json.dumps(result["metrics"]["all"], sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

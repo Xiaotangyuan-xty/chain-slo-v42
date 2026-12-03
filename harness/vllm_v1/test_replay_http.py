@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from replay_http import Stream, build_payload, compare, dump, sha, summarize
+
+
+class ReplayTest(unittest.TestCase):
+    def stream(self, target=2):
+        return Stream(dict(target=target, output_tokens=0, finish_reason=None))
+
+    def event(self, stream, **fields):
+        stream.feed(b"data: " + json.dumps(fields).encode(), 1.0)
+
+    def test_complete_exact_stream(self):
+        stream = self.stream()
+        self.event(stream, choices=[dict(index=0, prompt_token_ids=[1, 2], token_ids=[4])])
+        self.event(stream, choices=[dict(index=0, token_ids=[5], finish_reason="length")])
+        self.event(stream, choices=[], usage=dict(prompt_tokens=2, completion_tokens=2))
+        stream.feed(b"data: [DONE]", 2.0)
+        stream.finalize()
+        self.assertEqual(stream.row["prompt_tokens"], 2)
+        self.assertEqual(stream.row["output_tokens"], 2)
+
+    def test_partial_and_overshoot_never_pass(self):
+        stream = self.stream()
+        self.event(stream, choices=[dict(index=0, prompt_token_ids=[1], token_ids=[4])])
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            stream.finalize()
+        with self.assertRaisesRegex(ValueError, "overshot"):
+            self.event(stream, choices=[dict(index=0, token_ids=[5, 6], finish_reason="length")])
+
+    def test_target_is_not_public_cap(self):
+        stages = [[dict(prompt="a", generation_cap=32, output_tokens=9)],
+                  [dict(prompt="b", generation_cap=128, output_tokens=11)]]
+        p = build_payload("model", "chain", stages, "bbh", 0, 0, 1800000000)
+        self.assertEqual(p["max_tokens"], 32)
+        self.assertTrue(p["ignore_eos"])
+        self.assertEqual(p["vllm_xargs"]["ours1_replay_target"], 9)
+        self.assertEqual(json.loads(p["vllm_xargs"]["ours1"])["generation_caps"], [32, 128])
+
+    def test_pair_rejects_mutated_timing_or_req_receipt(self):
+        with TemporaryDirectory() as directory:
+            arms = [Path(directory) / name for name in ("a", "b")]
+            manifest = dict(window_seconds=30, smoke=False, roots=[1])
+            req = dict(member=0, prompt_tokens=4, output_tokens=2, cap=8, target=2,
+                       prompt_sha256="prompt", prompt_token_sha256="ids")
+            raw = [dict(phase="main", collection_id=1, task_id="fixed", topology=[1],
+                        domain="bbh", status="COMPLETE", end=15, deadline=25, stages=[[req]])]
+            for root in arms:
+                root.mkdir()
+                dump(root / "START.json", {"cutoff": 30})
+                dump(root / "ROOTS.json", raw)
+                result = summarize(manifest, raw, 30)
+                result.update(roots_sha256=sha((root / "ROOTS.json").read_bytes()),
+                              start_sha256=sha((root / "START.json").read_bytes()))
+                dump(root / "RESULT.json", result)
+            self.assertEqual(compare(*arms)["same_prompt_receipts"], 1)
+            dump(arms[1] / "START.json", {"cutoff": 31})
+            with self.assertRaisesRegex(ValueError, "changed replay trace"):
+                compare(*arms)

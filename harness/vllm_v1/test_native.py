@@ -33,6 +33,7 @@ class NativeTests(unittest.TestCase):
         cache = KVCacheConfig(64, [], [KVCacheGroupSpec(["layer.0"], spec)])
         self.assertIs(cfg.scheduler_config.get_scheduler_cls(), ChainScheduler)
         self.scheduler = ChainScheduler(cfg, cache, StructuredOutputManager(cfg), block_size=16)
+        self.cfg, self.cache, self.structured = cfg, cache, StructuredOutputManager(cfg)
         self.deadline = time.time() + 120
 
     def request(self, rid, *, stage=0, member=0, metadata=True):
@@ -101,6 +102,67 @@ class NativeTests(unittest.TestCase):
         self.finish_step(followup)
         self.assertEqual(len(s.workflow_planner.chains["test"].observed[0]), 2)
         self.assertFalse(s.requests)
+
+    def test_both_arms_schedule_declared_cap_but_stop_at_frozen_target(self):
+        from ours1.v1_replay import ReplayScheduler, TARGET_KEY
+        from vllm import SamplingParams
+        from vllm.v1.outputs import ModelRunnerOutput
+        from vllm.v1.request import Request, RequestStatus
+
+        native = ReplayScheduler(self.cfg, self.cache, self.structured, block_size=16)
+        for scheduler in (native, self.scheduler):
+            with self.subTest(arm=type(scheduler).__name__):
+                params = SamplingParams(max_tokens=16, ignore_eos=True,
+                                        extra_args={TARGET_KEY: 2})
+                request = Request("frozen", [1, 2, 3], params, None)
+                scheduler.add_request(request)
+                self.assertNotIn(TARGET_KEY, params.extra_args or {})
+                for i in range(2):
+                    self.assertEqual(request.max_tokens, 16)
+                    step = scheduler.schedule()
+                    self.assertIn("frozen", step.num_scheduled_tokens)
+                    scheduler.update_from_output(step, ModelRunnerOutput(
+                        req_ids=["frozen"], sampled_token_ids=[[20]],
+                    ))
+                    self.assertEqual(request.max_tokens, 16)
+                    self.assertEqual(params.max_tokens, 16)
+                    self.assertEqual(request.num_output_tokens, i + 1)
+                self.assertEqual(request.status, RequestStatus.FINISHED_LENGTH_CAPPED)
+                self.assertFalse(scheduler._replay_targets)
+                self.assertFalse(scheduler.requests)
+
+    def test_full_batch_uses_native_recompute_and_does_not_resume_victim_in_same_step(self):
+        from test_policy import MockForecaster
+        from vllm import SamplingParams
+        from vllm.v1.request import Request, RequestStatus
+
+        scheduler = self.scheduler
+        scheduler._workflow_allow_preemption = True
+        scheduler.workflow_planner.forecaster = MockForecaster()
+
+        def cohort(rid, prompt_len):
+            meta = dict(chain_id=rid, domain="bbh", stage_widths=[1], stage=0, member=0,
+                        deadline_unix_s=self.deadline, generation_caps=[16])
+            return Request(
+                rid, [10] * prompt_len,
+                SamplingParams(max_tokens=16, extra_args={"ours1": json.dumps(meta)}), None,
+            )
+
+        a, b = cohort("a", 8), cohort("b", 8)
+        scheduler.add_request(a)
+        scheduler.add_request(b)
+        first = scheduler.schedule()
+        self.assertEqual(set(first.num_scheduled_tokens), {"a", "b"})
+        self.finish_step(first)
+        scheduler.add_request(cohort("urgent", 64))
+        step = scheduler.schedule()
+        self.assertIn("urgent", step.num_scheduled_tokens)
+        self.assertEqual(len(step.preempted_req_ids), 1)
+        victim = scheduler.requests[next(iter(step.preempted_req_ids))]
+        self.assertNotIn(victim.request_id, step.num_scheduled_tokens)
+        self.assertEqual(victim.status, RequestStatus.PREEMPTED)
+        self.assertEqual(victim.num_computed_tokens, 0)
+        self.assertEqual(victim.num_output_tokens, 1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,271 @@
+"""Run a sequential, exclusive-GPU frozen replay pair in a fresh directory."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+from replay_http import compare, dump, need, read_json
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+SUCCESS = {"FINISHED_LENGTH_CAPPED"}
+
+
+def nv(gpu, field):
+    return subprocess.check_output(
+        ["nvidia-smi", "-i", str(gpu), field, "--format=csv,noheader,nounits"], text=True,
+    ).strip()
+
+
+def pids(gpu):
+    return {int(row.split(",")[0]) for row in nv(gpu, "--query-compute-apps=pid").splitlines()
+            if row.split(",")[0].strip().isdigit()}
+
+
+def idle(args):
+    uuid, memory = (s.strip() for s in nv(args.gpu, "--query-gpu=uuid,memory.used").split(","))
+    need(uuid == args.gpu_uuid and int(memory) == 0 and not pids(args.gpu),
+         f"GPU{args.gpu} is not idle or does not match its authorized UUID")
+
+
+def wait_run(process, timeout, ownership=None):
+    end = time.monotonic() + timeout
+    while process.poll() is None:
+        if ownership is not None:
+            ownership()
+        if time.monotonic() >= end:
+            process.terminate()
+            raise TimeoutError("replay client exceeded its time budget")
+        time.sleep(2)
+    need(process.returncode == 0, f"replay client exited {process.returncode}")
+
+
+def check_audits(out, pair):
+    expected = pair["same_prompt_receipts"]
+    for arm in ("native", "ours1"):
+        events = [json.loads(line) for line in (out / arm / "replay-audit.jsonl").read_text().splitlines()]
+        bound = {e["request_id"]: e for e in events if e["event"] == "bound"}
+        done = {e["request_id"]: e for e in events if e["event"] == "finished"}
+        need(len(events) == 2 * expected and len(bound) == expected and bound.keys() == done.keys(),
+             "each frozen request must bind, finish and release its private target")
+        need(all(e["actual"] == e["target"] == bound[k]["target"] and
+                 e["declared_cap"] == bound[k]["declared_cap"] and e["status"] in SUCCESS
+                 for k, e in done.items()), "engine did not preserve declared cap and exact output")
+    events = [json.loads(line) for line in (out / "ours1" / "workflow-audit.jsonl").read_text().splitlines()]
+    need(not any(e["event"] == "invalid_metadata" for e in events), "invalid or bypassed workflow metadata")
+    bind = {e["request_id"]: e for e in events if e["event"] == "bind"}
+    dispatch = {e["request_id"] for e in events if e["event"] == "first_dispatch"}
+    need(len(bind) == expected and bind.keys() == dispatch, "not all chains used the custom scheduler")
+    seen = set()
+    for event in events:
+        if event["event"] == "bind":
+            seen.add((event["chain_id"], event["stage"], event["member"]))
+        if event["event"] == "first_dispatch":
+            r = bind[event["request_id"]]
+            need(all((r["chain_id"], r["stage"], k) in seen for k in range(r["widths"][r["stage"]])),
+                 "native dispatch broke Cohort submission barrier")
+    plans = [e for e in events if e["event"] == "plan"]
+    need(any(p["hidden"] for p in plans) and any(p["fit_estimates"] for p in plans),
+         "smoke did not actually exercise both Cohort and FIT")
+    return dict(fit_estimates=sum(p["fit_estimates"] for p in plans),
+                fast_track_planned=sum(len(p.get("fast_track", ())) for p in plans),
+                standby_refill_planned=sum(len(p.get("standby_refill", ())) for p in plans),
+                fast_track_dispatches=sum(e.get("path") == "fast_track" for e in events),
+                standby_refill_dispatches=sum(e.get("path") == "standby_refill" for e in events),
+                handoff_reserved_plans=sum(bool(p.get("handoff_reserved")) for p in plans),
+                replacements=sum(e["event"] == "replacement" for e in events))
+
+
+def launch(args, arm):
+    idle(args)
+    work = args.out / arm
+    work.mkdir()
+    env = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=args.gpu_uuid,
+               HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1", VLLM_PLUGINS="",
+               VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
+               TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(REPO / "programs"),
+               OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
+               OURS1_V1_PREEMPTION="1" if (args.preemption and arm == "ours1") else "0")
+    for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
+                      ("TRITON_CACHE_DIR", "triton"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
+                      ("HF_HOME", "hf"), ("TMPDIR", "tmp")):
+        path = args.out / "cache" / leaf
+        path.mkdir(parents=True, exist_ok=True)
+        env[key] = str(path)
+    for key in ("OURS1_V1_REPLAY_AUDIT", "OURS1_V1_SMOKE_AUDIT"):
+        env.pop(key, None)
+    if args.smoke or args.preemption_probe:
+        env["OURS1_V1_REPLAY_AUDIT"] = str(work / "replay-audit.jsonl")
+        if arm == "ours1":
+            env["OURS1_V1_SMOKE_AUDIT"] = str(work / "workflow-audit.jsonl")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    sched = ("ours1.v1_replay.ReplayScheduler" if arm == "native" else
+             "ours1.v1_scheduler.ChainScheduler")
+    argv = [str(Path(sys.executable).with_name("vllm")), "serve", str(args.model),
+            "--served-model-name", "ours1-replay", "--host", "127.0.0.1", "--port", str(port),
+            "--dtype", "bfloat16", "--enforce-eager", "--attention-backend", "FLASH_ATTN",
+            "--tensor-parallel-size", "1", "--max-model-len", "8192", "--generation-config", "vllm",
+            "--max-num-seqs", str(args.slots), "--max-num-batched-tokens", "2048",
+            "--gpu-memory-utilization", str(args.memory), "--no-async-scheduling",
+            "--no-enable-prefix-caching", "--scheduler-cls", sched]
+    if args.kv_cache_bytes is not None:
+        argv += ["--kv-cache-memory-bytes", str(args.kv_cache_bytes)]
+    dump(work / "SERVER_CONFIG.json", dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
+                                          proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1"))
+    print(f"starting {arm}, GPU{args.gpu}, logs {work}", flush=True)
+    with (work / "server.log").open("x") as server_log, (work / "client.log").open("x") as client_log:
+        server = subprocess.Popen(argv, env=env, stdout=server_log, stderr=subprocess.STDOUT,
+                                  start_new_session=True)
+        client = None
+        try:
+            end = time.monotonic() + 240
+            while True:
+                need(server.poll() is None and time.monotonic() < end, "vLLM failed to become ready")
+                try:
+                    with urlopen(url + "/health", timeout=2) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    time.sleep(0.8)
+
+            def ownership():
+                running = pids(args.gpu)
+                need(server.poll() is None and running and all(os.getpgid(pid) == server.pid for pid in running),
+                     "GPU compute processes are not exclusively from this server")
+                values = nv(args.gpu, "--query-gpu=memory.used,utilization.gpu,clocks.sm,clocks.mem,temperature.gpu")
+                with (work / "gpu-samples.jsonl").open("a") as stream:
+                    memory, utilization, clock, mem_clock, temperature = map(int, values.split(","))
+                    print(json.dumps(dict(time=time.monotonic(), memory_mib=memory, busy_pct=utilization,
+                                          sm_mhz=clock, mem_mhz=mem_clock, temperature_c=temperature)),
+                          file=stream)
+
+            ownership()
+            if args.preemption_probe:
+                request = [sys.executable, "-B", str(HERE / "probe_preemption.py"),
+                           "--port", str(port)]
+            else:
+                request = [sys.executable, "-B", str(HERE / "replay_http.py"), "run",
+                           "--study", str(args.study), "--workload", str(args.workload),
+                           "--out", str(work / "http"), "--url", url, "--model", "ours1-replay"]
+                if args.window is not None:
+                    request += ["--window", str(args.window)]
+                if args.smoke:
+                    request.append("--smoke")
+            client = subprocess.Popen(request, env=env, stdout=client_log, stderr=subprocess.STDOUT)
+            window = args.window or read_json(args.workload)[0]["H"]
+            wait_run(client, window + 600, ownership)
+        finally:
+            if client is not None and client.poll() is None:
+                client.terminate()
+                try:
+                    client.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait(timeout=5)
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                server.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(server.pid, signal.SIGKILL)
+                server.wait(timeout=10)
+            for _ in range(30):
+                if not pids(args.gpu):
+                    break
+                time.sleep(0.5)
+            idle(args)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--gpu", required=True, type=int)
+    ap.add_argument("--gpu-uuid", required=True)
+    ap.add_argument("--study", required=True, type=Path)
+    ap.add_argument("--workload", required=True, type=Path)
+    ap.add_argument("--model", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--window", type=float)
+    ap.add_argument("--slots", type=int, default=32)
+    ap.add_argument("--memory", type=float, default=0.72)
+    ap.add_argument("--kv-cache-bytes", type=int)
+    ap.add_argument("--preemption", action="store_true", help="enable the guarded Ours1-only recompute policy")
+    ap.add_argument("--preemption-probe", action="store_true", help="verify replacement on a two-slot server")
+    ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--reverse", action="store_true")
+    args = ap.parse_args()
+    if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
+        ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
+    for key in ("study", "workload", "model", "out"):
+        setattr(args, key, getattr(args, key).resolve())
+    args.out.mkdir(exist_ok=False)
+
+    def interrupted(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupted)
+    with open(f"/tmp/xuetianyou_ours1_a40_gpu{args.gpu}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.preemption_probe:
+            launch(args, "ours1")
+            work = args.out / "ours1"
+            data, _ = read_json(work / "client.log")
+            events = [json.loads(r) for r in (work / "workflow-audit.jsonl").read_text().splitlines()]
+            roles = {r["request_id"]: r["chain_id"] for r in events if r["event"] == "bind"}
+            changes = [r for r in events if r["event"] == "replacement"]
+            need(any(
+                [roles[i] for i in move["replacement"]] == ["probe-replacement"]
+                and all(roles[i].startswith("probe-victim-") for i in move["victims"])
+                for move in changes
+            ), "probe did not witness the guarded recompute replacement")
+            need(data == {"replacement_tokens": 32, "victim_tokens": [512, 512]},
+                 "a victim or its replacement did not reach the exact frozen target")
+            result = dict(gate="PASS", replacements=len(changes), tokens=data)
+            dump(args.out / "PREEMPTION_PROBE.json", result)
+            print(json.dumps(result), flush=True)
+            return
+        order = ("ours1", "native") if args.reverse else ("native", "ours1")
+        for arm in order:
+            launch(args, arm)
+        result = compare(args.out / "native" / "http", args.out / "ours1" / "http")
+        result.update(order=order, proactive_preemption=args.preemption)
+        capacities = {}
+        for arm in order:
+            log = (args.out / arm / "server.log").read_text()
+            matches = re.findall(r"GPU KV cache size: ([0-9,]+) tokens", log)
+            need(len(matches) == 1, "missing or ambiguous native KV capacity receipt")
+            capacities[arm] = int(matches[0].replace(",", ""))
+        need(len(set(capacities.values())) == 1, "native and Ours1 must have equal KV capacity")
+        result["kv_capacity_tokens"] = capacities
+        result["source_sha256"] = {
+            str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted([
+                *(REPO / "programs" / "ours1").glob("*.py"),
+                *HERE.glob("*.py"), REPO / "assets" / "OURS1_FIT_MODEL.json",
+            ])
+            if not path.name.startswith(".")
+        }
+        if args.smoke:
+            result["engine_audit"] = check_audits(args.out, result)
+        dump(args.out / "PAIR.json", result)
+        print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    main()

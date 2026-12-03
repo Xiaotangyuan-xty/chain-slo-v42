@@ -1,21 +1,22 @@
 # Ours1 on upstream vLLM 0.34.0
 
-This first port starts from `2e473ed` and leaves the JITServe experiment
+This port starts from `2e473ed` and leaves the JITServe experiment
 unchanged. The V1 scheduler subclass lives in
 [`programs/ours1/v1_scheduler.py`](../../programs/ours1/v1_scheduler.py) and does
 not patch the installed wheel. It reuses the frozen FIT bank, D1 ranking and
 D2 checks for complete waiting cohorts. Replanning follows queue/membership
-changes and deadline crossings. Waiting members of a partially scheduled
-cohort are prioritized over fresh cohorts. One logical admission may span
-several native chunks/steps; Cohort is not a promise of same-step execution.
+changes and deadline crossings. Admitted stages reserve their successor slots
+for at most 120 ms and fast-track complete successor cohorts. Slot releases
+can promote already-scored standby candidates without a full FIT pass. One
+logical admission may span several native chunks/steps; Cohort is not a
+promise of same-step execution.
 
-The first port does **not** proactively evict running requests, reimplement
-CPU Swap, or port the 120 ms handoff reservation and cached standby refill.
-The continuation ranking boost is used for eligible waiting stages; it does
-not guarantee the old fast-track transition under a full batch. Native vLLM
-decides what to execute, preempt and recompute. A full batch therefore cannot
-be displaced by a newly arrived high-credit workflow through Ours1 in this
-port. No frozen generation target is sent by the smoke test.
+There is no CPU Swap shim. By default V1 decides what to preempt. The
+experimental `OURS1_V1_PREEMPTION=1` option permits a guarded replacement on
+a full batch when a complete arriving cohort fits and its predicted density,
+after the victims' re-prefill work, beats their incumbent scores. It uses
+native V1 recompute and does not re-admit the victim in the same step. It is
+independent of the fast-track and standby changes.
 
 ## CPU checks
 
@@ -62,16 +63,42 @@ caller remains responsible for canceling outstanding requests at cutoff.
 Malformed metadata is logged and treated as ordinary native traffic rather
 than crashing the engine. `OURS1_FIT_PATH` overrides the repo's default FIT bank.
 
-## GPU smoke checks
+## Audited frozen replay
 
-Set `OURS1_V1_SMOKE_AUDIT` to a fresh local file path when launching the custom
-arm to collect bind, plan, first-dispatch and finish records. Leave it unset
-for timing runs. The HTTP smoke accepts `--widths` and `--stagger-ms` to
-exercise cohorts with siblings arriving in different API calls.
+For the existing frozen dataset, use `launch_pair.py`. Its native arm uses
+`ours1.v1_replay.ReplayScheduler` (stock scheduling plus the same output
+stopper as Ours1). The stopper strips the private target before admitting
+the request and never changes the model-runner sampling cap. Only when
+handling emitted tokens does it give V1 the exact output length. The client
+opens a fresh HTTP connection for each member (no retries across a cutoff),
+counts streamed token IDs, validates server usage, and verifies matching
+prompt-token hashes across the two arms. It grades a chain only if it finishes
+within both its deadline and the no-drain window. Deadline budgets use
+`per-stage SLO × depth` from the dataset and are anchored to planned arrivals.
 
-On a single A40, upstream vLLM and this port each completed 18 requests across
-`[1,3,1]`, `[2,2,1,1]`, and `[1,2,1,1,1,1]` with a four-request native
-capacity. The port bound and dispatched all 18 requests; every member's
-first dispatch followed registration of its entire cohort. The trace recorded
-13 FIT estimates over 20 plans, including 11 plans holding waiting requests.
-These are wire and lifecycle checks, not a frozen-replay performance result.
+```sh
+python harness/vllm_v1/launch_pair.py \
+  --gpu 2 --gpu-uuid <authorized-gpu-uuid> \
+  --study <frozen-study-root> --workload <case-WORKLOAD.json> \
+  --model <local-model> --out <new-run-directory> --window 180 --slots 8 --smoke
+```
+
+Remove `--smoke` to keep the exact arrival offsets and run a timed window
+over the original trace. Use `--kv-cache-bytes` to hold native KV memory
+fixed and `--reverse` to reverse pair order. `--preemption` enables only
+the optional Ours1 recompute policy. Engine-level audit logging is enabled
+for the short smoke, not for timed runs.
+
+GPU2 verification: the ten-topology frozen smoke completed all 59 requests
+in each arm with identical prompt-token receipts and exactly the frozen
+lengths. The handoff-enabled smoke recorded 35 fast-track requests,
+3 standby refills and 25 plans reserving handoff slots. These are
+correctness and mechanism checks, not a timed performance result.
+The two-slot recompute probe witnessed one replacement while preserving the
+32-token replacement and both 512-token victim targets.
+
+On the same GPU, a 300 s prefix of the mixed-depth 0.6 trace run with
+fast-track and standby, **without** proactive preemption, matched 650
+completed prompt receipts at the same 134,144-token KV capacity. Native/Ours1
+were 3426.40/4017.61 credit/s and completed 78/94 of 157 roots on time.
+This prefix is a pilot, not an estimate of the full 1800 s workload.
