@@ -29,6 +29,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--model", required=True, help="served model name")
+    ap.add_argument("--widths", default="1,3,1", help="comma-separated stage widths")
+    ap.add_argument("--stagger-ms", type=int, default=0, help="delay after the first sibling submission")
     args = ap.parse_args()
     normalized = urlsplit(args.url)
     if (normalized.scheme != "http" or normalized.hostname not in ("127.0.0.1", "localhost", "::1")
@@ -36,8 +38,15 @@ def main():
             or normalized.query or normalized.fragment):
         ap.error("--url must be an HTTP loopback server origin")
     url = args.url.rstrip("/") + "/v1/completions"
-    widths = (1, 3, 1)
-    caps = (16, 16, 16)
+    try:
+        widths = tuple(map(int, args.widths.split(",")))
+    except ValueError:
+        ap.error("--widths must be comma-separated positive integers")
+    if not 1 <= len(widths) <= 6 or not all(1 <= w <= 4 for w in widths):
+        ap.error("smoke supports at most six stages with widths 1–4")
+    if not 0 <= args.stagger_ms <= 1000:
+        ap.error("--stagger-ms must be between 0 and 1000")
+    caps = (16,) * len(widths)
     metadata = dict(
         chain_id=f"smoke-{uuid4().hex}", domain="bbh", stage_widths=widths,
         generation_caps=caps, deadline_unix_s=time.time() + 90,
@@ -48,13 +57,14 @@ def main():
     with ThreadPoolExecutor(max_workers=max(widths)) as workers:
         for stage, width in enumerate(widths):
             prior = "\n".join(prompts)
-            futures = [
-                workers.submit(
+            futures = []
+            for idx in range(width):
+                futures.append(workers.submit(
                     _generate, url, args.model, f"{prior}\nRestate briefly (branch {idx + 1}):",
                     {**metadata, "stage": stage, "member": idx}, caps[stage],
-                )
-                for idx in range(width)
-            ]
+                ))
+                if idx == 0 and width > 1 and args.stagger_ms:
+                    time.sleep(args.stagger_ms / 1000)
             outputs = [f.result() for f in futures]
             prompts = [text for text, _ in outputs]
             counts.append([n for _, n in outputs])

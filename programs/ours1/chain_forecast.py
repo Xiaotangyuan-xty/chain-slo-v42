@@ -176,8 +176,8 @@ class StageForecaster:
                     member * len(outputs) // max(1, width))
         return min(cap, outputs[index])
 
-    def future_components(self, row, stage, widths, cap):
-        key = (row['id'], stage, tuple(widths), cap)
+    def future_components(self, row, stage, widths, cap, stage_caps=()):
+        key = (row['id'], stage, tuple(widths), cap, stage_caps)
         if key in self.future_cache:
             self.stats['future_cache_hits'] += 1
             self.future_cache.move_to_end(key)
@@ -186,7 +186,8 @@ class StageForecaster:
         work = critical = credit = 0.
         for sid in range(stage + 1, len(widths)):
             donor_stage = row['stages'][sid]
-            outputs = [min(cap, value)
+            stage_cap = stage_caps[sid] if stage_caps else cap
+            outputs = [min(stage_cap, value)
                        for value in donor_stage['outputs']]
             ratio = widths[sid] / max(1, len(outputs))
             work += (sum(outputs) +
@@ -228,6 +229,7 @@ class StageForecaster:
     def _compute_trajectory_arrays(self, meta, stage, views, donors, missing):
         width = meta['widths'][stage]
         cap = meta.get('future_max_tokens', 1024)
+        stage_caps = meta.get('generation_caps', ())
         survivors = [row for row in donors
                      if all(self.member_target(row, stage, view['member'],
                                                width, view['max_tokens']) >
@@ -262,7 +264,7 @@ class StageForecaster:
                     continue
                 index = min(len(outputs) - 1,
                             member * len(outputs) // max(1, width))
-                value = min(cap, outputs[index])
+                value = min(stage_caps[stage] if stage_caps else cap, outputs[index])
                 inputs = donor_stage['inputs']
                 inp = inputs[min(index, len(inputs) - 1)] if inputs else 0
                 remaining.append(value)
@@ -273,7 +275,7 @@ class StageForecaster:
                             max(prefill, default=0.) / self.prefill_unit)
             current.append(max(remaining, default=0.))
             future_work, future_critical, future_credit = \
-                self.future_components(row, stage, meta['widths'], cap)
+                self.future_components(row, stage, meta['widths'], cap, stage_caps)
             work.append(work_now + (future_work if self.include_future_work else 0.0))
             critical_units.append(
                 self.factor * (critical_now + (future_critical if self.include_future_critical else 0.0)) +
@@ -320,7 +322,7 @@ class StageForecaster:
                             for i, z in sorted(members.items())))
                 for sid, members in sorted(meta['observed'].items()))
             static_key = (
-                key, stage, meta.get('future_max_tokens', 1024),
+                key, stage, meta.get('future_max_tokens', 1024), meta.get('generation_caps', ()),
                 tuple((v['member'], v['declared_input'],
                        v.get('prompt', v['declared_input']),
                        v['prefill_tokens'], v['max_tokens'])

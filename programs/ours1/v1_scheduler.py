@@ -2,6 +2,7 @@
 
 from collections import deque
 from importlib.metadata import version
+import json
 import logging
 import os
 from pathlib import Path
@@ -58,11 +59,22 @@ class ChainScheduler(Scheduler):
         self.workflow_planner = WorkflowPlanner(fit)
         self._workflow_plan = Plan(())
         self._workflow_signature = None
+        self._workflow_native_free = 0
         self._workflow_decode_dispatch = None
         self._workflow_decode_steps = deque(maxlen=32)
         self._workflow_invalid_metadata = set()
+        audit_path = os.environ.get("OURS1_V1_SMOKE_AUDIT")
+        self._workflow_audit = Path(audit_path) if audit_path else None
+        self._workflow_audit_dispatched = set()
         logger.info("Ours1 V1 scheduler: %d frozen FIT records, sha256=%s",
                     fit.active_fit_record_count, fit.fit_sha256)
+        self._audit("init", fit_sha256=fit.fit_sha256, fit_records=fit.active_fit_record_count)
+
+    def _audit(self, event, **fields):
+        if self._workflow_audit is not None:
+            with self._workflow_audit.open("a", encoding="utf-8") as stream:
+                json.dump(dict(event=event, **fields), stream)
+                stream.write("\n")
 
     def add_request(self, request):
         params = request.sampling_params
@@ -79,6 +91,8 @@ class ChainScheduler(Scheduler):
                 self.workflow_planner.register(
                     request.request_id, member, now=time.monotonic(), wall_now=time.time()
                 )
+                self._audit("bind", request_id=request.request_id, chain_id=member.chain_id,
+                            stage=member.stage, member=member.member, widths=member.widths)
             except ValueError as exc:
                 # A malformed request must not crash the shared EngineCore.
                 # Only distinct validation errors are logged.
@@ -86,6 +100,7 @@ class ChainScheduler(Scheduler):
                 if error not in self._workflow_invalid_metadata:
                     self._workflow_invalid_metadata.add(error)
                     logger.warning("Ignoring invalid Ours1 metadata: %s", error)
+                self._audit("invalid_metadata", request_id=request.request_id, reason=error)
         super().add_request(request)
 
     @staticmethod
@@ -113,16 +128,35 @@ class ChainScheduler(Scheduler):
             now = time.monotonic()
             signature = (waiting_ids, tuple(r.request_id for r in running),
                          slots, self.workflow_planner.epoch)
-            if signature != self._workflow_signature or now >= self._workflow_plan.refresh_at:
+            native_free = self.kv_cache_manager.block_pool.get_num_free_blocks()
+            if (
+                signature != self._workflow_signature or now >= self._workflow_plan.refresh_at
+                or (self._workflow_plan.kv_deferred and native_free > self._workflow_native_free)
+            ):
                 steps = self._workflow_decode_steps
                 seconds = statistics.median(steps) if len(steps) >= 8 else 0.05
+                running_views = [self._workflow_view(r) for r in running]
+                # Native KV is already allocated for the running set. Charge
+                # only its upcoming growth against the unallocated pool.
+                growth = sum(max(
+                    0, self.workflow_planner.lookahead_blocks(r, self.block_size)
+                    - len(self.kv_cache_manager.get_block_ids(r.request_id)[0]),
+                ) for r in running_views)
+                fit_stats = self.workflow_planner.forecaster.stats
+                before = fit_stats["estimate_calls"]
                 self._workflow_plan = self.workflow_planner.plan(
                     [self._workflow_view(r) for r in waiting],
-                    [self._workflow_view(r) for r in running],
-                    slots=slots, free_blocks=self.kv_cache_manager.block_pool.get_num_free_blocks(),
+                    running_views, slots=slots, free_blocks=max(0, native_free - growth),
                     block_size=self.block_size, now=now, token_seconds=seconds,
                 )
                 self._workflow_signature = signature
+                self._workflow_native_free = native_free
+                if self._workflow_audit is not None:
+                    visible = set(self._workflow_plan.visible)
+                    self._audit("plan", visible=self._workflow_plan.visible,
+                                hidden=[rid for rid in waiting_ids if rid not in visible],
+                                fit_estimates=fit_stats["estimate_calls"] - before,
+                                native_free=native_free, running_growth=growth, slots=slots)
             if self._workflow_plan.visible == waiting_ids:
                 output = super().schedule(throttle_prefills)
             else:
@@ -150,6 +184,11 @@ class ChainScheduler(Scheduler):
             rid in decode and count == 1 for rid, count in output.num_scheduled_tokens.items()
         ):
             self._workflow_decode_dispatch = time.monotonic()
+        if self._workflow_audit is not None:
+            for rid in output.num_scheduled_tokens:
+                if rid in self.workflow_planner.bindings and rid not in self._workflow_audit_dispatched:
+                    self._workflow_audit_dispatched.add(rid)
+                    self._audit("first_dispatch", request_id=rid)
         return output
 
     def update_from_output(self, scheduler_output, model_runner_output):
@@ -161,6 +200,7 @@ class ChainScheduler(Scheduler):
 
     def _free_request(self, request, delay_free_blocks=False):
         result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
+        bound = request.request_id in self.workflow_planner.bindings
         self.workflow_planner.finish(
             request.request_id,
             succeeded=request.status in (
@@ -168,4 +208,8 @@ class ChainScheduler(Scheduler):
             ),
             prompt=request.num_prompt_tokens, generated=request.num_output_tokens,
         )
+        self._workflow_audit_dispatched.discard(request.request_id)
+        if bound:
+            self._audit("finish", request_id=request.request_id, status=request.status.name,
+                        output_tokens=request.num_output_tokens)
         return result

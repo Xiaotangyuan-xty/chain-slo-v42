@@ -110,6 +110,19 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.plan(waits).visible, ("a",))
         self.assertGreater(self.planner.forecaster.stats["estimate_calls"], 0)
 
+    def test_future_stage_caps_do_not_share_one_global_maximum(self):
+        fit = StageForecaster()
+        row = {"id": "test-donor", "stages": [
+            {"inputs": [8], "outputs": [200]},
+            {"inputs": [8], "outputs": [200]},
+            {"inputs": [8], "outputs": [200]},
+        ]}
+        budgeted = fit.future_components(row, 0, (1, 1, 1), 1024, (200, 7, 13))
+        unbudgeted = fit.future_components(row, 0, (1, 1, 1), 1024, (200, 200, 200))
+        self.assertAlmostEqual(unbudgeted[0] - budgeted[0], 380)
+        self.assertAlmostEqual(unbudgeted[1] - budgeted[1], 380)
+        self.assertAlmostEqual(unbudgeted[2] - budgeted[2], 8 * 380)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,10 +10,12 @@ cohort are prioritized over fresh cohorts. One logical admission may span
 several native chunks/steps; Cohort is not a promise of same-step execution.
 
 The first port does **not** proactively evict running requests, reimplement
-CPU Swap, or port the 120 ms handoff reservation and standby-refill timer.
-Native vLLM decides what to execute, preempt and recompute. The current
-measurement is an engine smoke, not a substitute for the old frozen replay
-protocol. No frozen generation target is sent by the smoke test.
+CPU Swap, or port the 120 ms handoff reservation and cached standby refill.
+The continuation ranking boost is used for eligible waiting stages; it does
+not guarantee the old fast-track transition under a full batch. Native vLLM
+decides what to execute, preempt and recompute. A full batch therefore cannot
+be displaced by a newly arrived high-credit workflow through Ours1 in this
+port. No frozen generation target is sent by the smoke test.
 
 ## CPU checks
 
@@ -59,3 +61,17 @@ chain expires or fails, its existing requests can run as best effort; the
 caller remains responsible for canceling outstanding requests at cutoff.
 Malformed metadata is logged and treated as ordinary native traffic rather
 than crashing the engine. `OURS1_FIT_PATH` overrides the repo's default FIT bank.
+
+## GPU smoke checks
+
+Set `OURS1_V1_SMOKE_AUDIT` to a fresh local file path when launching the custom
+arm to collect bind, plan, first-dispatch and finish records. Leave it unset
+for timing runs. The HTTP smoke accepts `--widths` and `--stagger-ms` to
+exercise cohorts with siblings arriving in different API calls.
+
+On a single A40, upstream vLLM and this port each completed 18 requests across
+`[1,3,1]`, `[2,2,1,1]`, and `[1,2,1,1,1,1]` with a four-request native
+capacity. The port bound and dispatched all 18 requests; every member's
+first dispatch followed registration of its entire cohort. The trace recorded
+13 FIT estimates over 20 plans, including 11 plans holding waiting requests.
+These are wire and lifecycle checks, not a frozen-replay performance result.

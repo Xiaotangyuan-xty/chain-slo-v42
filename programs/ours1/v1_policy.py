@@ -96,6 +96,7 @@ class RequestView:
 class Plan:
     visible: tuple[str, ...]
     refresh_at: float = math.inf
+    kv_deferred: bool = False
 
 
 class WorkflowPlanner:
@@ -156,7 +157,7 @@ class WorkflowPlanner:
             if not chain.active and chain.deadline <= now:
                 del self.chains[chain_id]
 
-    def _lookahead_blocks(self, r, block_size):
+    def lookahead_blocks(self, r, block_size):
         entry = self.bindings.get(r.request_id)
         if entry:
             member, _ = entry
@@ -192,9 +193,10 @@ class WorkflowPlanner:
         visible = [r.request_id for r in ordinary]
         slots = max(0, slots - len(ordinary))
         free_blocks = max(0, free_blocks - sum(
-            self._lookahead_blocks(r, block_size) for r in ordinary
+            self.lookahead_blocks(r, block_size) for r in ordinary
         ))
         ready, continuations = [], []
+        kv_deferred = False
         for cid, siblings in waiting_by_chain.items():
             member, chain = self.bindings[siblings[0].request_id]
             stage = member.stage
@@ -202,7 +204,7 @@ class WorkflowPlanner:
             if len(siblings) + len(active) + len(chain.observed.get(stage, ())) != member.widths[stage]:
                 continue  # A partial submission must not break cohort admission.
             siblings.sort(key=lambda r: self.bindings[r.request_id][0].member)
-            need = sum(self._lookahead_blocks(r, block_size) for r in siblings)
+            need = sum(self.lookahead_blocks(r, block_size) for r in siblings)
             if active:
                 continuations.append((chain.deadline, cid, siblings, need))
             else:
@@ -213,16 +215,21 @@ class WorkflowPlanner:
                 visible.extend(r.request_id for r in siblings)
                 slots -= len(siblings)
                 free_blocks -= need
+            elif len(siblings) <= slots:
+                kv_deferred = True
 
         goals = []
         for cid, member, chain, siblings, need in ready:
-            if len(siblings) > slots or need > free_blocks:
+            if len(siblings) > slots:
+                continue
+            if need > free_blocks:
+                kv_deferred = True
                 continue
             meta = dict(
                 chain_domain=member.domain, stages=len(member.widths),
                 widths=member.widths, observed=chain.observed,
                 neighbor_cache=chain.neighbor_cache,
-                future_max_tokens=max(member.generation_caps, default=1024),
+                generation_caps=member.generation_caps,
             )
             views = [
                 r.forecast_view(self.bindings[r.request_id][0].member,
@@ -259,6 +266,12 @@ class WorkflowPlanner:
             for row in decisions:
                 visible.extend(row["selected"])
             slots -= len(chosen)
+            spent = sum(row["reservation_blocks"] for row in decisions if row["selected"])
+            kv_deferred |= any(
+                row["probability"] > 0 and not row["selected"]
+                and len(row["members"]) <= slots and row["reservation_blocks"] > free_blocks - spent
+                for row in decisions
+            )
 
         if not visible and not running:
             # When idle, a conservative logical KV estimate must not deadlock
@@ -271,4 +284,4 @@ class WorkflowPlanner:
             # Expired/failed workflows remain best effort; native vLLM may
             # complete them or the replay driver can cancel them at cutoff.
             visible.extend(r.request_id for r in late[:slots])
-        return Plan(tuple(visible), refresh_at)
+        return Plan(tuple(visible), refresh_at, kv_deferred)
