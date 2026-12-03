@@ -47,6 +47,9 @@ Raw audited summaries are archived in [`results/stage111b_RESULTS.json`](results
 
 ## Running Unit Tests
 
+For the separate vLLM 0.34.0 port, see [V1 integration and smoke checks](harness/vllm_v1/README.md).
+The command below is for the original JITServe backend.
+
 ```bash
 PYTHONPATH=harness/runtime_pkg:programs python3 -m unittest -v harness/runtime_pkg/test_runtime.py
 ```
