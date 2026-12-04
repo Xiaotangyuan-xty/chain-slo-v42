@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from first_stage import observations, report_group
-from launch_pair import launch, slot_steps
+from launch_pair import launch, slot_steps, wide_bank_enabled
 from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
@@ -41,6 +41,18 @@ class ReplayTest(unittest.TestCase):
     def stream(self, target=2):
         return Stream(dict(target=target, output_tokens=0, finish_reason=None))
 
+    def test_wide_bank_launcher_default_opt_in_and_ablation(self):
+        args = SimpleNamespace(wide_bank=False, wide_bank_ablation=False)
+        self.assertFalse(wide_bank_enabled(args, "ours1"))
+        self.assertFalse(wide_bank_enabled(args, "reference"))
+        args.wide_bank = True
+        self.assertTrue(wide_bank_enabled(args, "ours1"))
+        self.assertTrue(wide_bank_enabled(args, "reference"))
+        self.assertFalse(wide_bank_enabled(args, "native"))
+        args.wide_bank, args.wide_bank_ablation = False, True
+        self.assertFalse(wide_bank_enabled(args, "wide_off"))
+        self.assertTrue(wide_bank_enabled(args, "ours1"))
+
     def test_long_run_path_uses_short_private_ipc_and_cleans_up_on_launch_failure(self):
         with TemporaryDirectory() as directory:
             out = Path(directory) / ("long-run-" * 12)
@@ -48,6 +60,7 @@ class ReplayTest(unittest.TestCase):
             args = SimpleNamespace(
                 out=out, gpu=2, gpu_uuid="test", model="/model", slots=32, memory=0.72,
                 preemption=False, smoke=False, preemption_probe=False, wide_bank_ablation=False,
+                single_arm=False, wide_bank=False,
                 kv_cache_bytes=100, reference_programs=None,
             )
             short_paths = []

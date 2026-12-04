@@ -1,4 +1,4 @@
-"""Run a sequential, exclusive-GPU frozen replay pair in a fresh directory."""
+"""Run an exclusive-GPU frozen replay, optionally as a sequential pair."""
 
 import argparse
 import fcntl
@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import urlopen
 
-from replay_http import compare, dump, need, read_json
+from replay_http import audited_trace, compare, dump, need, read_json
 
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +28,19 @@ SUCCESS = {"FINISHED_LENGTH_CAPPED"}
 def program_hashes(programs):
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted((programs / "ours1").glob("*.py"))}
+
+
+def wide_bank_enabled(args, arm):
+    if arm == "native":
+        return False
+    return arm == "ours1" if args.wide_bank_ablation else args.wide_bank
+
+
+def kv_capacity(work):
+    log = (work / "server.log").read_text()
+    matches = re.findall(r"GPU KV cache size: ([0-9,]+) tokens", log)
+    need(len(matches) == 1, "missing or ambiguous native KV capacity receipt")
+    return int(matches[0].replace(",", ""))
 
 
 def slot_steps(work):
@@ -135,7 +148,7 @@ def launch_with_ipc(args, arm, ipc_dir):
                TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(programs),
                OURS1_FIT_PATH=str(FIT),
                TMPDIR=ipc_dir, VLLM_RPC_BASE_PATH=ipc_dir,
-               OURS1_V1_WIDE_BANK="0" if arm == "wide_off" else "1",
+               OURS1_V1_WIDE_BANK="1" if wide_bank_enabled(args, arm) else "0",
                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
                OURS1_V1_PREEMPTION="1" if (args.preemption and arm != "native") else "0")
     for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
@@ -150,7 +163,7 @@ def launch_with_ipc(args, arm, ipc_dir):
         env["OURS1_V1_REPLAY_AUDIT"] = str(work / "replay-audit.jsonl")
         if arm == "ours1":
             env["OURS1_V1_SMOKE_AUDIT"] = str(work / "workflow-audit.jsonl")
-    if args.wide_bank_ablation:
+    if args.wide_bank_ablation or args.single_arm:
         env["OURS1_V1_SLOT_TRACE"] = str(work / "slot-steps.log")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -248,9 +261,12 @@ def main():
     ap.add_argument("--window", type=float)
     ap.add_argument("--slots", type=int, default=32)
     ap.add_argument("--reference-programs", type=Path,
-                    help="compare against a frozen Ours1 V1 programs/ snapshot instead of native FCFS")
-    ap.add_argument("--wide-bank-ablation", action="store_true",
-                    help="use the identical Ours1 source with banking off versus on")
+                    help="load a frozen Ours1 V1 programs/ snapshot (the reference in pair mode)")
+    ap.add_argument("--single-arm", action="store_true", help="audit one Ours1 arm without a comparator")
+    banking = ap.add_mutually_exclusive_group()
+    banking.add_argument("--wide-bank", action="store_true", help="opt in to wide-cohort slot banking")
+    banking.add_argument("--wide-bank-ablation", action="store_true",
+                         help="use the identical Ours1 source with banking off versus on")
     ap.add_argument("--memory", type=float, default=0.72)
     ap.add_argument("--kv-cache-bytes", type=int)
     ap.add_argument("--preemption", action="store_true", help="enable the guarded Ours1-only recompute policy")
@@ -260,6 +276,11 @@ def main():
     args = ap.parse_args()
     if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
+    if args.single_arm and (
+        args.smoke or args.preemption_probe or args.reverse or args.wide_bank_ablation
+        or args.kv_cache_bytes is None
+    ):
+        ap.error("--single-arm requires fixed KV bytes and a timed run without pair-only options")
     if args.wide_bank_ablation and (
         args.reference_programs or args.smoke or args.preemption_probe or args.kv_cache_bytes is None
     ):
@@ -295,6 +316,30 @@ def main():
         signal.signal(sig, interrupted)
     with open(f"/tmp/xuetianyou_ours1_a40_gpu{args.gpu}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.single_arm:
+            arm = "reference" if args.reference_programs else "ours1"
+            expected = program_hashes(args.reference_programs or REPO / "programs")
+            launch(args, arm)
+            work = args.out / arm
+            result, attempted, finished = audited_trace(work / "http")
+            config, _ = read_json(work / "SERVER_CONFIG.json")
+            need(config["program_sha256"] == expected and
+                 program_hashes(args.reference_programs or REPO / "programs") == expected,
+                 "running scheduler snapshot changed")
+            need(config["wide_bank"] == args.wide_bank and
+                 config["proactive_preemption"] == args.preemption, "single-arm settings changed")
+            telemetry = slot_steps(work)
+            need(args.wide_bank or telemetry["bank_model_steps"] == 0,
+                 "disabled wide bank reserved slots")
+            result.update(arm=arm, runtime=config, kv_capacity_tokens=kv_capacity(work),
+                          fit_sha256=hashlib.sha256(FIT.read_bytes()).hexdigest(),
+                          attempted_inputs=len(attempted), finished_prompt_receipts=len(finished),
+                          wide_bank_slot_steps=telemetry)
+            dump(args.out / "SINGLE.json", result)
+            print(json.dumps(dict(gate=result["gate"], source_rate=result["manifest"]["source_rate"],
+                                  window_seconds=result["manifest"]["window_seconds"],
+                                  totals=result["metrics"]["all"])), flush=True)
+            return
         if args.preemption_probe:
             launch(args, "ours1")
             work = args.out / "ours1"
@@ -338,10 +383,7 @@ def main():
             if args.wide_bank_ablation:
                 need(config["wide_bank"] == (arm == "ours1") and
                      config["proactive_preemption"] == args.preemption, "wide-bank arm settings differ")
-            log = (args.out / arm / "server.log").read_text()
-            matches = re.findall(r"GPU KV cache size: ([0-9,]+) tokens", log)
-            need(len(matches) == 1, "missing or ambiguous native KV capacity receipt")
-            capacities[arm] = int(matches[0].replace(",", ""))
+            capacities[arm] = kv_capacity(args.out / arm)
         need(len(set(capacities.values())) == 1, "native and Ours1 must have equal KV capacity")
         result["kv_capacity_tokens"] = capacities
         result["source_sha256"] = {

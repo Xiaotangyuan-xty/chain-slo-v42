@@ -340,26 +340,26 @@ def recorded_requests(roots, start):
     return attempted, finished
 
 
+def audited_trace(path):
+    result, _ = read_json(path / "RESULT.json")
+    roots, digest = read_json(path / "ROOTS.json")
+    start, start_digest = read_json(path / "START.json")
+    need(result["gate"] == "PASS", "replay gate failed")
+    need(digest == result["roots_sha256"] and start_digest == result["start_sha256"],
+         "changed replay trace or start receipt after scoring")
+    need(all(start.get(k) == v for k, v in result["manifest"].items()) and
+         start["origin"] + start["window_seconds"] == start["cutoff"],
+         "start receipt does not match the measurement manifest")
+    need(summarize(result["manifest"], roots, start["cutoff"])["metrics"] == result["metrics"],
+         "raw root trace does not reproduce metrics")
+    attempted, finished = recorded_requests(roots, start)
+    return result, attempted, finished
+
+
 def compare(a, b):
-    x, _ = read_json(a / "RESULT.json")
-    y, _ = read_json(b / "RESULT.json")
-    need(x["gate"] == y["gate"] == "PASS" and x["manifest"] == y["manifest"],
-         "paired arms did not replay the same frozen workload")
-
-    def receipts(path, result):
-        roots, digest = read_json(path / "ROOTS.json")
-        start, start_digest = read_json(path / "START.json")
-        need(digest == result["roots_sha256"] and start_digest == result["start_sha256"],
-             "changed replay trace or start receipt after scoring")
-        need(all(start.get(k) == v for k, v in result["manifest"].items()) and
-             start["origin"] + start["window_seconds"] == start["cutoff"],
-             "start receipt does not match the measurement manifest")
-        need(summarize(result["manifest"], roots, start["cutoff"])["metrics"] == result["metrics"],
-             "raw root trace does not reproduce metrics")
-        return recorded_requests(roots, start)
-
-    a_input, p = receipts(a, x)
-    b_input, q = receipts(b, y)
+    x, a_input, p = audited_trace(a)
+    y, b_input, q = audited_trace(b)
+    need(x["manifest"] == y["manifest"], "paired arms did not replay the same frozen workload")
     common_inputs = a_input.keys() & b_input.keys()
     need(all(a_input[k] == b_input[k] for k in common_inputs), "paired attempted inputs differ")
     overlap = p.keys() & q.keys()

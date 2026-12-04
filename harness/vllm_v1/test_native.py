@@ -395,6 +395,7 @@ class NativeTests(unittest.TestCase):
         from vllm.v1.request import Request, RequestStatus
 
         s = self.scheduler
+        s.workflow_planner.wide_hold_seconds = 2.0
         s.max_num_active_reqs = s.max_num_running_reqs = 4
         s._workflow_allow_preemption = False
         s.workflow_planner.forecaster = MockForecaster()
@@ -419,6 +420,18 @@ class NativeTests(unittest.TestCase):
         self.assertFalse(step.preempted_req_ids)
         trace = [row.split()[1:] for row in s._workflow_slot_trace.getvalue().splitlines()]
         self.assertEqual(trace, [["1", "1"], ["2", "2"], ["0", "0"]])
+
+    def test_wide_bank_is_off_by_default_and_can_be_enabled(self):
+        from unittest.mock import patch
+        from ours1.v1_scheduler import ChainScheduler
+
+        with patch.dict(os.environ):
+            os.environ.pop("OURS1_V1_WIDE_BANK", None)
+            off = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+            self.assertEqual(off.workflow_planner.wide_hold_seconds, 0)
+            os.environ["OURS1_V1_WIDE_BANK"] = "1"
+            on = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+            self.assertEqual(on.workflow_planner.wide_hold_seconds, 2)
 
     def test_vllm_zmq_rejects_long_linux_ipc_path_and_binds_short_one(self):
         from pathlib import Path

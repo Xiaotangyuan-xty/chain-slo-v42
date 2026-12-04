@@ -11,7 +11,8 @@ the reservation expires. A successor can spend its own reserved slots,
 not another chain's. Fast-track and partially dispatched cohorts check
 current FIT feasibility before admitting additional requests. A known
 zero-probability cohort cannot use this priority to bypass admission;
-unknown FIT coverage is not treated as a zero. A viable two- or
+unknown FIT coverage is not treated as a zero. With optional banking
+enabled, a viable two- or
 three-member cohort that waited at least 1 s can bank up to two free
 slots for up to 2 s, with a 2 s cooldown
 from the actual dispatch, cancellation, or expiry of the reservation.
@@ -125,6 +126,15 @@ source files can differ and records both hashes. This mode applies
 `--preemption` equally to both arms. Engine-level audit logging is enabled
 for the short smoke, not for timed runs.
 
+For a single-arm rate sweep, run each case with `--single-arm`,
+`--kv-cache-bytes` and the intended `--window`. Add
+`--reference-programs /path/to/frozen/programs` to load the exact
+historical scheduler without running a second arm. `SINGLE.json`
+records the audited scores, source hashes, observed KV capacity, and
+slot steps. A single arm does not establish a gain over a comparator.
+
+Wide banking is off by default. Pass `--wide-bank` to the launcher,
+or set `OURS1_V1_WIDE_BANK=1` when serving directly, to opt in.
 Use `--wide-bank-ablation` with fixed `--kv-cache-bytes` instead of
 `--reference-programs` to run the identical current policy with bank
 off (`wide_off`) versus on (`ours1`). Outside the launcher,
@@ -273,3 +283,17 @@ aggregate credit/s by 1.14% and timely roots by 20. The on arm had
 steps. Total empty slot-steps were 19,221 off and 20,948 on. This is one
 ordered prefix, not a claim about the full trace or an order-reversed run.
 Raw artifacts are in `ours1-event-ipc.P6QeZK/gpu2-r0p6-wide-bank-600s`.
+
+### Trade-off (manuscript)
+
+Wide-cohort slot banking trades aggregate SLO goodput for timely
+completion of some wide stages. On one A40, in a 600-second paired
+replay at 0.6 workflow arrivals/s with the same scheduler, enabling
+banking increased timely completions from 0 to 3 out of 31 for
+`[3,1]` and from 12 to 20 out of 41 for `[3,2,1,1]`. In contrast,
+timely completions among workflows with a one-member first stage
+fell from 168 to 143 out of 207, and overall credit/s fell by 1.14%.
+We therefore disable banking by default while retaining it as an
+option when timely service for wide cohorts matters more than
+aggregate goodput. This comparison is from one trace prefix and one
+run order; the effect need not generalize to other workloads.

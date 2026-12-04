@@ -54,7 +54,7 @@ class ChainScheduler(ReplayScheduler):
         fit = StageForecaster.load(Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)))
         if not fit.records:
             raise ValueError("Ours1 V1 requires a nonempty frozen FIT bank")
-        wide_bank = os.environ.get("OURS1_V1_WIDE_BANK", "1")
+        wide_bank = os.environ.get("OURS1_V1_WIDE_BANK", "0")
         if wide_bank not in ("0", "1"):
             raise ValueError("OURS1_V1_WIDE_BANK must be 0 or 1")
         self.workflow_planner = WorkflowPlanner(fit, wide_hold_seconds=2.0 if wide_bank == "1" else 0.0)
