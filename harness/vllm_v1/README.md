@@ -245,3 +245,31 @@ To recheck a completed pair without GPU usage:
 python harness/vllm_v1/replay_http.py compare \
   /path/to/pair/native/http /path/to/pair/ours1/http
 ```
+
+## GPU2 wide-bank ablation
+
+With `dad7678`, all 50 CPU checks passed in the pinned vLLM 0.34.0
+environment. The long-path GPU2 smoke again completed 59 exact frozen
+requests per arm and saw five guarded replacements. The 600 s prefix
+of the frozen 0.6 workload (344 roots) then ran bank off followed by
+bank on. Both arms used the same source, 32 slots, 134,144 KV tokens
+and guarded preemption. The paired audit matched 1,593 attempted
+inputs and 1,265 completed prompt receipts.
+
+| Metric | Bank off | Bank on |
+| --- | ---: | ---: |
+| Credit/s | 4,813.14 | 4,758.48 |
+| Timely roots / 344 | 212 | 192 |
+| Timely `[3,1]` / 31 | 0 | 3 |
+| Timely `[3,2,1,1]` / 41 | 12 | 20 |
+| Timely width-one roots / 207 | 168 | 143 |
+| Restricted mean first-stage wait, `[3,1]` (s) | 87.65 | 78.87 |
+| Restricted mean first-stage wait, `[3,2,1,1]` (s) | 91.11 | 44.60 |
+| Restricted mean first-stage wait, width-one roots (s) | 6.37 | 22.56 |
+
+Banking improved both wide-root groups in this pair but reduced
+aggregate credit/s by 1.14% and timely roots by 20. The on arm had
+2,690 reserved slot-steps, of which 2,682 were empty, over 7,709 model
+steps. Total empty slot-steps were 19,221 off and 20,948 on. This is one
+ordered prefix, not a claim about the full trace or an order-reversed run.
+Raw artifacts are in `ours1-event-ipc.P6QeZK/gpu2-r0p6-wide-bank-600s`.
