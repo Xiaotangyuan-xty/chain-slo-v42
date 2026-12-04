@@ -243,6 +243,62 @@ class NativeTests(unittest.TestCase):
         scheduler._workflow_token_seconds_ema = 0.04
         self.assertAlmostEqual(scheduler._workflow_token_seconds(), 0.04, places=5)
 
+    def _ranked_request(self, rid, cid, *, width=1, member=0, prompt=8):
+        from vllm import SamplingParams
+        from vllm.v1.request import Request
+
+        meta = dict(chain_id=cid, domain="bbh", stage_widths=[width], stage=0, member=member,
+                    deadline_unix_s=self.deadline, generation_caps=[64])
+        return Request(rid, [10] * prompt,
+                       SamplingParams(max_tokens=64, extra_args={"ours1": json.dumps(meta)}), None)
+
+    def test_active_displacement_preserves_the_high_score_planned_cohort(self):
+        from test_policy import MockForecaster
+
+        s = self.scheduler
+        s.max_num_active_reqs = s.max_num_running_reqs = 3
+        s._workflow_allow_preemption = True
+        s.workflow_planner.forecaster = MockForecaster()
+        s.add_request(self._ranked_request("old", "old"))
+        self.finish_step(s.schedule())
+        s.workflow_planner.chains["old"].deadline = time.monotonic() - 1
+        s.current_step += s._workflow_plan_cooldown
+        s.add_request(self._ranked_request("strong", "strong", prompt=100))
+        s.add_request(self._ranked_request("weak", "weak", prompt=10))
+        for i in range(3):
+            s.add_request(self._ranked_request(f"w{i}", "wide", width=3, member=i, prompt=40))
+        step = s.schedule()
+        self.assertFalse(step.preempted_req_ids)
+        self.assertEqual(set(step.num_scheduled_tokens), {"old", "strong", "weak"})
+
+    def test_wide_bank_accumulates_native_slots_without_preemption(self):
+        from test_policy import MockForecaster
+        from vllm import SamplingParams
+        from vllm.v1.request import Request, RequestStatus
+
+        s = self.scheduler
+        s.max_num_active_reqs = s.max_num_running_reqs = 4
+        s._workflow_allow_preemption = False
+        s.workflow_planner.forecaster = MockForecaster()
+        for i in range(3):
+            s.add_request(Request(f"plain{i}", [10], SamplingParams(max_tokens=64), None))
+        self.finish_step(s.schedule())
+        s.add_request(self._ranked_request("narrow", "narrow", prompt=100))
+        for i in range(3):
+            s.add_request(self._ranked_request(f"w{i}", "wide", width=3, member=i, prompt=20))
+        s.workflow_planner.chains["wide"].stage_arrived_at -= 2
+        for slots in (1, 2):
+            step = s.schedule()
+            self.assertEqual(s._workflow_plan.wide_reserved, slots)
+            self.assertNotIn("narrow", step.num_scheduled_tokens)
+            self.assertFalse(step.scheduled_new_reqs)
+            self.finish_step(step)
+            s.finish_requests(f"plain{slots - 1}", RequestStatus.FINISHED_ABORTED)
+        step = s.schedule()
+        self.assertEqual(s._workflow_plan.wide_admitted, ("w0", "w1", "w2"))
+        self.assertEqual({r.req_id for r in step.scheduled_new_reqs}, {"w0", "w1", "w2"})
+        self.assertFalse(step.preempted_req_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

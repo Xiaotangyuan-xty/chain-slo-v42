@@ -129,8 +129,7 @@ class ChainScheduler(ReplayScheduler):
             request.max_tokens, request.arrival_time,
         )
 
-    def _workflow_displace(self, waiting, running, native_free, now, token_seconds, *,
-                           slots=0, prefix_visible=(), min_replacement_score=0.0):
+    def _workflow_displace(self, waiting, running, native_free, now, token_seconds):
         """Use V1's native preemption path, with no same-step victim resume."""
         self._workflow_last_displacement = self.current_step
         running_views = [self._workflow_view(r) for r in running]
@@ -142,7 +141,8 @@ class ChainScheduler(ReplayScheduler):
         growth = sum(max(
             0, self.workflow_planner.lookahead_blocks(r, self.block_size) - native_blocks[r.request_id],
         ) for r in running_views)
-        prefix_set = set(prefix_visible)
+        plan = self._workflow_plan
+        prefix_set = set(plan.prefix_visible)
         prefix_blocks = sum(
             self.workflow_planner.lookahead_blocks(r, self.block_size)
             for r in waiting_views if r.request_id in prefix_set
@@ -152,8 +152,9 @@ class ChainScheduler(ReplayScheduler):
             waiting_views, running_views,
             native_blocks=native_blocks, free_blocks=avail_free,
             block_size=self.block_size, now=now, token_seconds=token_seconds,
-            slots=slots, skip_waiting=prefix_visible,
-            min_replacement_score=min_replacement_score,
+            slots=plan.remaining_slots, skip_waiting=plan.prefix_visible,
+            handoff_by_chain=plan.handoff_by_chain, admissions=plan.admissions,
+            target_chain=plan.wide_target,
         )
         if move is None:
             return
@@ -166,18 +167,21 @@ class ChainScheduler(ReplayScheduler):
         for r in victims:
             self._preempt_request(r, now)
         merged_scores = {
-            rid: self._workflow_plan.admitted_scores[rid]
-            for rid in prefix_visible
-            if rid in self._workflow_plan.admitted_scores
+            rid: plan.admitted_scores[rid]
+            for rid in plan.prefix_visible + move.retained
+            if rid in plan.admitted_scores
         }
         merged_scores.update(dict.fromkeys(move.replacement, move.replacement_score))
         self._workflow_plan = replace(
-            self._workflow_plan, visible=tuple(prefix_visible) + move.replacement,
+            plan, visible=plan.prefix_visible + move.replacement + move.retained,
             admitted_scores=merged_scores,
         )
         # Force a refresh after V1 consumed/partially consumed the replacement.
         self._workflow_signature = None
         self._audit("replacement", victims=move.victims, replacement=move.replacement,
+                    retained=move.retained, dropped=move.dropped,
+                    own_handoff_slots=plan.handoff_by_chain.get(
+                        self.workflow_planner.bindings[move.replacement[0]][0].chain_id, 0),
                     effective_score=move.effective_score, victim_floor=move.victim_floor)
 
     def schedule(self, throttle_prefills=False):
@@ -209,7 +213,7 @@ class ChainScheduler(ReplayScheduler):
                 # the entire waiting queue on every step when no slot is free.
                 self._workflow_plan = Plan(())
                 if can_displace and self.workflow_planner.has_ready_workflow(waiting, running, now):
-                    self._workflow_displace(waiting, running, native_free, now, seconds, slots=0)
+                    self._workflow_displace(waiting, running, native_free, now, seconds)
                     waiting = tuple(self.waiting)
                     waiting_ids = tuple(r.request_id for r in waiting)
             else:
@@ -282,14 +286,11 @@ class ChainScheduler(ReplayScheduler):
                                     native_free=native_free, running_growth=growth, slots=slots,
                                     fast_track=self._workflow_plan.fast_track,
                                     handoff_reserved=self._workflow_plan.handoff_reserved,
+                                    wide_reserved=self._workflow_plan.wide_reserved,
+                                    wide_admitted=self._workflow_plan.wide_admitted,
                                     standby_refill=self._workflow_plan.standby_refill)
                 if can_displace and self._workflow_plan.blocked_cohorts:
-                    self._workflow_displace(
-                        waiting, running, native_free, now, seconds,
-                        slots=self._workflow_plan.remaining_slots,
-                        prefix_visible=self._workflow_plan.prefix_visible,
-                        min_replacement_score=self._workflow_plan.replaced_ready_floor,
-                    )
+                    self._workflow_displace(waiting, running, native_free, now, seconds)
                     waiting = tuple(self.waiting)
                     waiting_ids = tuple(r.request_id for r in waiting)
             if self._workflow_plan.visible == waiting_ids:
@@ -327,10 +328,14 @@ class ChainScheduler(ReplayScheduler):
         if self._workflow_audit is not None:
             fast = set(self._workflow_plan.fast_track)
             refill = set(self._workflow_plan.standby_refill)
+            wide = set(self._workflow_plan.wide_admitted)
             for rid in output.num_scheduled_tokens:
                 if rid in self.workflow_planner.bindings and rid not in self._workflow_audit_dispatched:
                     self._workflow_audit_dispatched.add(rid)
-                    path = "fast_track" if rid in fast else "standby_refill" if rid in refill else "planned"
+                    path = (
+                        "fast_track" if rid in fast else "wide_hold" if rid in wide else
+                        "standby_refill" if rid in refill else "planned"
+                    )
                     self._audit("first_dispatch", request_id=rid, path=path)
         return output
 

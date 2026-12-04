@@ -1,10 +1,11 @@
 import json
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
 from ours1.chain_forecast import StageForecaster
-from ours1.v1_policy import Member, RequestView, WorkflowPlanner
+from ours1.v1_policy import Admission, Member, RequestView, WorkflowPlanner
 
 
 NOW = 50.0
@@ -325,12 +326,130 @@ class PolicyTests(unittest.TestCase):
             [view("r_e1", prompt=500), view("r_e2", prompt=500), view("r_good", prompt=500)],
             native_blocks={"r_e1": 4, "r_e2": 4, "r_good": 4}, free_blocks=100,
             block_size=16, now=NOW + 5.0, token_seconds=0.05, slots=1,
-            min_replacement_score=50.0,
         )
         self.assertIsNotNone(move2)
         self.assertEqual(set(move2.victims), {"r_e1", "r_e2"})
         self.assertEqual(set(move2.replacement), {"w0", "w1", "w2"})
         self.assertAlmostEqual(move2.effective_score, 80.0)
+
+    def test_displacement_prices_dropped_cohorts_and_keeps_compatible_ones(self):
+        self.planner = WorkflowPlanner(self.forecaster, wide_hold_seconds=0)
+        for rid in ("strong", "weak"):
+            self.bind(rid, member(rid, widths=(1,)))
+        for rid in ("old1", "old2"):
+            self.bind(rid, member(rid, widths=(1,), deadline=1))
+        for i in range(3):
+            self.bind(f"w{i}", member("wide", widths=(3,), index=i))
+        waits = [view("strong", prompt=100), view("weak", prompt=10)]
+        waits += [view(f"w{i}", prompt=40) for i in range(3)]
+        running = [view("old1"), view("old2")]
+        p = self.plan(waits, running, slots=2, now=NOW + 1)
+        self.assertEqual(p.visible, ("strong", "weak"))
+        opts = dict(slots=p.remaining_slots, admissions=p.admissions, free_blocks=100,
+                    block_size=16, now=NOW + 1, token_seconds=0.05)
+        self.assertIsNone(self.planner.propose_displacement(
+            waits, running[:1], native_blocks={"old1": 8}, **opts,
+        ))
+        move = self.planner.propose_displacement(
+            waits, running, native_blocks={"old1": 8, "old2": 8}, **opts,
+        )
+        self.assertEqual(move.retained, ("strong",))
+        self.assertEqual(move.dropped, ("weak",))
+        self.assertEqual(move.victims, ("old1", "old2"))
+        self.assertEqual(move.replacement, ("w0", "w1", "w2"))
+
+    def test_displacement_cannot_drop_half_a_planned_cohort_for_kv(self):
+        for i in range(2):
+            self.bind(f"keep{i}", member("keep", index=i, widths=(2,)))
+            self.bind(f"w{i}", member("wide", index=i, widths=(2,)))
+        for rid in ("old1", "old2"):
+            self.bind(rid, member(rid, widths=(1,), deadline=1))
+        waits = [view(f"w{i}", prompt=40) for i in range(2)]
+        waits += [view(f"keep{i}", prompt=100) for i in range(2)]
+        opts = dict(slots=2, admissions=(Admission(("keep0", "keep1"), 18, 100.0),),
+                    free_blocks=8, block_size=16, now=NOW + 1, token_seconds=0.05)
+        running = [view("old1"), view("old2")]
+        self.assertIsNone(self.planner.propose_displacement(
+            waits, running, native_blocks={"old1": 8, "old2": 8}, **opts,
+        ))
+        move = self.planner.propose_displacement(
+            waits, running, native_blocks={"old1": 10, "old2": 10}, **opts,
+        )
+        self.assertEqual(move.retained, ("keep0", "keep1"))
+        self.assertFalse(move.dropped)
+
+    def test_expanding_successor_can_spend_own_handoff_but_not_anothers(self):
+        for cid in ("expanding", "other"):
+            self.bind(f"{cid}0", member(cid, widths=(1, 3)))
+            self.planner.record_dispatch(f"{cid}0", 40)
+            self.planner.finish(f"{cid}0", succeeded=True, prompt=32, generated=8, now=NOW)
+        for i in range(3):
+            self.bind(f"a{i}", member("expanding", stage=1, index=i, widths=(1, 3)))
+        self.bind("old", member("expired", widths=(1,), deadline=0.01))
+        waits = [view(f"a{i}", prompt=80) for i in range(3)]
+        runs = [view("old")]
+        opts = dict(native_blocks={"old": 8}, free_blocks=100, block_size=16,
+                    now=NOW + 0.02, token_seconds=0.05)
+        p = self.plan(waits, runs, slots=3, now=NOW + 0.02)
+        self.assertEqual(p.handoff_by_chain, {"expanding": 1, "other": 1})
+        self.assertEqual(p.remaining_slots, 1)
+        move = self.planner.propose_displacement(
+            waits, runs, slots=p.remaining_slots, handoff_by_chain=p.handoff_by_chain, **opts,
+        )
+        self.assertEqual(move.victims, ("old",))
+        self.assertEqual(move.replacement, ("a0", "a1", "a2"))
+        self.assertIsNone(self.planner.propose_displacement(
+            waits, runs, slots=p.remaining_slots,
+            handoff_by_chain={"expanding": 0, "other": 2}, **opts,
+        ))
+
+    def test_expired_partial_cohort_can_release_just_its_running_member(self):
+        for i in range(2):
+            self.bind(f"late{i}", member("old", index=i, widths=(2,), deadline=1))
+        self.bind("urgent", member("urgent", widths=(1,)))
+        move = self.planner.propose_displacement(
+            [view("late1"), view("urgent", prompt=100)], [view("late0")],
+            native_blocks={"late0": 8}, free_blocks=100, block_size=16,
+            now=NOW + 2, token_seconds=0.05,
+        )
+        self.assertEqual(move.victims, ("late0",))
+        self.assertEqual(move.replacement, ("urgent",))
+        self.assertIn("late0", self.planner.bindings)
+
+    def test_aged_wide_cohort_banks_slots_then_dispatches_whole(self):
+        for i in range(3):
+            self.bind(f"w{i}", member("wide", widths=(3, 1), index=i))
+        self.bind("narrow", member("narrow", widths=(1,)))
+        # Native Request.arrival_time is wall time; reservation aging uses registration's monotonic time.
+        waits = [replace(view(f"w{i}", prompt=20), arrival=WALL) for i in range(3)]
+        waits.append(view("narrow", prompt=100))
+        running = [view("plain")]
+        self.assertEqual(self.plan(waits, running, slots=1).visible, ("narrow",))
+        self.assertFalse(self.planner.standby)  # Score floor must not hide the wide request from banking.
+        for slots in (1, 2):
+            p = self.plan(waits, running, slots=slots, now=NOW + 1 + slots / 10,
+                          allow_fit=False, reuse_standby=True)
+            self.assertEqual(p.visible, ())
+            self.assertEqual(p.wide_reserved, slots)
+            self.assertEqual(p.wide_target, "wide")
+        p = self.plan(waits, running, slots=3, now=NOW + 1.5, allow_fit=False)
+        self.assertEqual(p.wide_admitted, ("w0", "w1", "w2"))
+        self.planner.record_dispatch("w0", p.admitted_scores["w0"])
+        self.assertIsNone(self.planner._wide_hold)
+
+    def test_wide_bank_expires_and_has_a_cooldown(self):
+        for i in range(3):
+            self.bind(f"w{i}", member("wide", widths=(3, 1), index=i))
+        self.bind("narrow", member("narrow", widths=(1,)))
+        waits = [view(f"w{i}") for i in range(3)] + [view("narrow", prompt=100)]
+        running = [view("plain")]
+        held = self.plan(waits, running, slots=1, now=NOW + 1.1)
+        self.assertEqual(held.wide_reserved, 1)
+        self.assertAlmostEqual(held.refresh_at, NOW + 3.1)
+        released = self.plan(waits, running, slots=1, now=NOW + 3.2)
+        self.assertEqual(released.wide_reserved, 0)
+        self.assertEqual(released.visible, ("narrow",))
+        self.assertAlmostEqual(released.refresh_at, NOW + 5.1)
 
 
 if __name__ == "__main__":

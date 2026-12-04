@@ -3,10 +3,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from first_stage import observations, report_group
 from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
 class ReplayTest(unittest.TestCase):
+    def test_first_stage_wait_uses_last_sibling_and_retains_censored_roots(self):
+        a = dict(phase="main", collection_id=1, topology=[3, 1], planned=11, deadline=20,
+                 status="COMPLETE", end=18,
+                 stages=[[dict(first_token=t) for t in (14, 13, 16)]])
+        b = dict(a, collection_id=2, planned=16, deadline=28, status="CENSORED",
+                 stages=[[dict(first_token=t) for t in (17, None, 18)]])
+        start = dict(origin=10, cutoff=21)
+        reference = observations([a, b], start, (3, 1))
+        faster = dict(a, stages=[[dict(first_token=t) for t in (12, 13, 14)]])
+        result = report_group(reference, observations([faster, b], start, (3, 1)))
+        self.assertEqual(result["reference"]["all_first_tokens_observed"], 1)
+        self.assertEqual(result["reference"]["restricted_mean_wait_s"], 5)
+        self.assertEqual(result["candidate"]["restricted_mean_wait_s"], 4)
+        self.assertEqual(result["paired_observed_median_delta_s"], -2)
+
     def stream(self, target=2):
         return Stream(dict(target=target, output_tokens=0, finish_reason=None))
 

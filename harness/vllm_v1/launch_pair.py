@@ -24,6 +24,11 @@ FIT = REPO / "assets" / "OURS1_FIT_MODEL.json"
 SUCCESS = {"FINISHED_LENGTH_CAPPED"}
 
 
+def program_hashes(programs):
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted((programs / "ours1").glob("*.py"))}
+
+
 def nv(gpu, field):
     return subprocess.check_output(
         ["nvidia-smi", "-i", str(gpu), field, "--format=csv,noheader,nounits"], text=True,
@@ -86,6 +91,8 @@ def check_audits(out, pair):
                 fast_track_dispatches=sum(e.get("path") == "fast_track" for e in events),
                 standby_refill_dispatches=sum(e.get("path") == "standby_refill" for e in events),
                 handoff_reserved_plans=sum(bool(p.get("handoff_reserved")) for p in plans),
+                wide_reserved_plans=sum(bool(p.get("wide_reserved")) for p in plans),
+                wide_hold_dispatches=sum(e.get("path") == "wide_hold" for e in events),
                 replacements=sum(e["event"] == "replacement" for e in events))
 
 
@@ -93,13 +100,14 @@ def launch(args, arm):
     idle(args)
     work = args.out / arm
     work.mkdir()
+    programs = args.reference_programs if arm == "reference" else REPO / "programs"
     env = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=args.gpu_uuid,
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1", VLLM_PLUGINS="",
                VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
-               TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(REPO / "programs"),
+               TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(programs),
                OURS1_FIT_PATH=str(FIT),
                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
-               OURS1_V1_PREEMPTION="1" if (args.preemption and arm == "ours1") else "0")
+               OURS1_V1_PREEMPTION="1" if (args.preemption and arm != "native") else "0")
     for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
                       ("TRITON_CACHE_DIR", "triton"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
                       ("HF_HOME", "hf"), ("TMPDIR", "tmp")):
@@ -128,6 +136,7 @@ def launch(args, arm):
     if args.kv_cache_bytes is not None:
         argv += ["--kv-cache-memory-bytes", str(args.kv_cache_bytes)]
     dump(work / "SERVER_CONFIG.json", dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
+                                          program_sha256=program_hashes(programs),
                                           proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1"))
     print(f"starting {arm}, GPU{args.gpu}, logs {work}", flush=True)
     with (work / "server.log").open("x") as server_log, (work / "client.log").open("x") as client_log:
@@ -205,6 +214,8 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--window", type=float)
     ap.add_argument("--slots", type=int, default=32)
+    ap.add_argument("--reference-programs", type=Path,
+                    help="compare against a frozen Ours1 V1 programs/ snapshot instead of native FCFS")
     ap.add_argument("--memory", type=float, default=0.72)
     ap.add_argument("--kv-cache-bytes", type=int)
     ap.add_argument("--preemption", action="store_true", help="enable the guarded Ours1-only recompute policy")
@@ -214,6 +225,16 @@ def main():
     args = ap.parse_args()
     if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
+    if args.reference_programs is not None:
+        if args.smoke or args.preemption_probe or args.kv_cache_bytes is None:
+            ap.error("--reference-programs requires a timed replay with --kv-cache-bytes")
+        args.reference_programs = args.reference_programs.resolve()
+        reference = program_hashes(args.reference_programs)
+        current = program_hashes(REPO / "programs")
+        changed = {"v1_policy.py", "v1_scheduler.py"}
+        need(reference.keys() == current.keys() and changed <= reference.keys()
+             and all(reference[k] == current[k] for k in reference.keys() - changed),
+             "reference can change only Ours1 V1 policy and scheduler files")
     # Overload replay deliberately has no connector concurrency cap. A low
     # inherited SSH limit must not turn GPU waiting into transport errors.
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -253,13 +274,23 @@ def main():
             dump(args.out / "PREEMPTION_PROBE.json", result)
             print(json.dumps(result), flush=True)
             return
-        order = ("ours1", "native") if args.reverse else ("native", "ours1")
+        baseline = "reference" if args.reference_programs else "native"
+        order = ("ours1", baseline) if args.reverse else (baseline, "ours1")
         for arm in order:
             launch(args, arm)
-        result = compare(args.out / "native" / "http", args.out / "ours1" / "http")
+        result = compare(args.out / baseline / "http", args.out / "ours1" / "http")
         result.update(order=order, proactive_preemption=args.preemption)
+        if baseline == "reference":
+            result["reference"] = result.pop("native")
+            for row in result["by_group"].values():
+                for metric in ("timely", "credit"):
+                    row[f"reference_{metric}"] = row.pop(f"native_{metric}")
+            result["reference_program_sha256"] = reference
         capacities = {}
         for arm in order:
+            config, _ = read_json(args.out / arm / "SERVER_CONFIG.json")
+            want = reference if arm == "reference" else program_hashes(REPO / "programs")
+            need(config["program_sha256"] == want, "running scheduler snapshot changed")
             log = (args.out / arm / "server.log").read_text()
             matches = re.findall(r"GPU KV cache size: ([0-9,]+) tokens", log)
             need(len(matches) == 1, "missing or ambiguous native KV capacity receipt")

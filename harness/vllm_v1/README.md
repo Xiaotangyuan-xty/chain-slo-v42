@@ -6,18 +6,23 @@ unchanged. The V1 scheduler subclass lives in
 not patch the installed wheel. It reuses the frozen FIT bank, D1 ranking and
 D2 checks for complete waiting cohorts. Replanning follows queue/membership
 changes and deadline crossings. Admitted stages reserve their successor slots
-for at most 120 ms and can fast-track complete successor cohorts during
-that window. After the window, successors still receive the continued-chain
-boost in D2 but have to compete for slots again. Slot releases
+for at most 120 ms, but complete successors can still use fast-track after
+the reservation expires. A successor can spend its own reserved slots,
+not another chain's. A viable two- or three-member cohort that waited at
+least 1 s can bank up to two free slots for up to 2 s, with a 2 s cooldown
+between reservations. It must still fit the short-horizon KV budget. Slot releases
 can promote already-scored standby candidates without a full FIT pass. One
 logical admission may span several native chunks/steps; Cohort is not a
 promise of same-step execution.
 
 There is no CPU Swap shim. By default V1 decides what to preempt. The
 `OURS1_V1_PREEMPTION=1` option is the full-policy configuration used for
-the paired validation below. It permits a guarded replacement on a full
-batch when a complete arriving cohort fits and its predicted density,
-after the victims' re-prefill work, beats their incumbent scores. Native
+the paired validation below. It permits a guarded replacement under slot
+or KV pressure. After the live victims' re-prefill work, the incoming
+cohort's density must beat both the running victims' priorities and
+the priorities of any planned admissions it displaces. Planned admissions
+that still fit remain visible. An expired or failed stage can release
+individual running members without losing a viable cohort. Native
 V1 recompute preserves emitted tokens and the victim stays out of the
 replacement step. This is not a port of the legacy CPU swap budget or
 the legacy full working-set reselection at every replan.
@@ -95,8 +100,25 @@ python harness/vllm_v1/launch_pair.py \
 Remove `--smoke` to keep the exact arrival offsets and run a timed window
 over the original trace. Use `--kv-cache-bytes` to hold native KV memory
 fixed and `--reverse` to reverse pair order. `--preemption` enables only
-the optional Ours1 recompute policy. Engine-level audit logging is enabled
+the optional Ours1 recompute policy. For a timed policy-to-policy pair,
+pass `--reference-programs /path/to/reference/programs` together with
+`--kv-cache-bytes`. The two arms share the replay client, FIT and engine
+settings; the launcher verifies that only the V1 scheduler and policy
+source files can differ and records both hashes. This mode applies
+`--preemption` equally to both arms. Engine-level audit logging is enabled
 for the short smoke, not for timed runs.
+
+For wide-root diagnostics, run:
+
+```sh
+python harness/vllm_v1/first_stage.py /path/to/reference/http /path/to/ours1/http
+```
+
+This reports both `[3,1]` and `[3,2,1,1]`. First-stage wait is measured
+from planned arrival until the last sibling emits its first token,
+including prefill. The conditional median excludes censored roots;
+the restricted mean includes them and caps each wait at the earlier
+of the workflow deadline and the measurement cutoff.
 
 The comparator is native vLLM V1 FCFS with the shared exact-length
 hook, **not Anew or the JITServe baseline**. Both arms run synchronous
