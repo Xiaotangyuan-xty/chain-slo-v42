@@ -8,8 +8,12 @@ D2 checks for complete waiting cohorts. Replanning follows queue/membership
 changes and deadline crossings. Admitted stages reserve their successor slots
 for at most 120 ms, but complete successors can still use fast-track after
 the reservation expires. A successor can spend its own reserved slots,
-not another chain's. A viable two- or three-member cohort that waited at
-least 1 s can bank up to two free slots for up to 2 s, with a 2 s cooldown
+not another chain's. Fast-track and partially dispatched cohorts check
+current FIT feasibility before admitting additional requests. A known
+zero-probability cohort cannot use this priority to bypass admission;
+unknown FIT coverage is not treated as a zero. A viable two- or
+three-member cohort that waited at least 1 s can bank up to two free
+slots for up to 2 s, with a 2 s cooldown
 between reservations. It must still fit the short-horizon KV budget. Slot releases
 can promote already-scored standby candidates without a full FIT pass. One
 logical admission may span several native chunks/steps; Cohort is not a
@@ -24,7 +28,11 @@ the priorities of any planned admissions it displaces. Planned admissions
 that still fit remain visible. An expired or failed stage can release
 individual running members without losing a viable cohort. Native
 V1 recompute preserves emitted tokens and the victim stays out of the
-replacement step. This is not a port of the legacy CPU swap budget or
+replacement step. Only reclaimable allocator blocks count as physical
+release; cancelled growth is tracked separately from physical capacity.
+The replacement, retained admissions, and survivor growth must fit
+both the native preflight and the actual post-preempt block pool.
+This is not a port of the legacy CPU swap budget or
 the legacy full working-set reselection at every replan.
 
 ## CPU checks
@@ -67,8 +75,11 @@ topology), `stage` and `member` (zero-based), and `deadline_unix_s` (the same
 absolute deadline for all members). Optional `generation_caps` declares a cap
 per stage and must match the current request's `max_tokens`. Submit siblings
 concurrently and wait for all siblings before submitting the next stage. If a
-chain expires or fails, its existing requests can run as best effort; the
-caller remains responsible for canceling outstanding requests at cutoff.
+chain expires or fails, its existing requests can run as best effort
+in drain mode. The policy is not a guarantee of zero late completions:
+forecasts can be wrong and a running request is not canceled solely
+because its deadline passes. The caller remains responsible for
+canceling outstanding requests at cutoff.
 Malformed metadata is logged and treated as ordinary native traffic rather
 than crashing the engine. `OURS1_FIT_PATH` overrides the repo's default FIT bank.
 
@@ -108,13 +119,23 @@ source files can differ and records both hashes. This mode applies
 `--preemption` equally to both arms. Engine-level audit logging is enabled
 for the short smoke, not for timed runs.
 
+Use `--wide-bank-ablation` with fixed `--kv-cache-bytes` instead of
+`--reference-programs` to run the identical current policy with bank
+off (`wide_off`) versus on (`ours1`). Outside the launcher,
+`OURS1_V1_WIDE_BANK=0` disables it. The pair records reserved and
+empty slot-steps over model-executing steps inside the window; a held
+empty slot does not by itself prove a different request could run.
+The cooldown is global and banking can trade narrow-chain latency
+and aggregate credit for more timely wide admissions.
+
 For wide-root diagnostics, run:
 
 ```sh
 python harness/vllm_v1/first_stage.py /path/to/reference/http /path/to/ours1/http
 ```
 
-This reports both `[3,1]` and `[3,2,1,1]`. First-stage wait is measured
+This reports both `[3,1]` and `[3,2,1,1]`, plus width-one roots when
+present to measure collateral waiting. First-stage wait is measured
 from planned arrival until the last sibling emits its first token,
 including prefill. The conditional median excludes censored roots;
 the restricted mean includes them and caps each wait at the earlier

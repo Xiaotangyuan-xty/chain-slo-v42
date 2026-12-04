@@ -307,13 +307,17 @@ class WorkflowPlanner:
 
     def propose_displacement(self, waiting, running, *, native_blocks, free_blocks,
                              block_size, now, token_seconds, slots=0, maximum=3,
-                             skip_waiting=(), handoff_by_chain=None, admissions=(), target_chain=None):
-        """Compare complete cohorts only; native re-prefill is a real cost."""
+                             skip_waiting=(), handoff_by_chain=None, admissions=(), target_chain=None,
+                             running_growth=None, prefix_blocks=0):
+        """Use the physical free pool; charge forecasts only for the surviving working set."""
         if not waiting or not running:
             return None
         skip_ids = set(skip_waiting)
         skip_ids.update(rid for admission in admissions for rid in admission.members)
         handoff_by_chain = handoff_by_chain or {}
+        running_growth = running_growth or {}
+        planned_blocks = prefix_blocks + sum(running_growth.values())
+        available_now = free_blocks - planned_blocks
         pending, active = defaultdict(list), defaultdict(list)
         for r in waiting:
             if r.request_id in skip_ids:
@@ -339,8 +343,7 @@ class WorkflowPlanner:
             if expired_or_failed:
                 # No timely cohort remains to protect. Release only the members needed.
                 for r in requests:
-                    returned = max(native_blocks[r.request_id], self.lookahead_blocks(r, block_size))
-                    victims.append((0.0, 0.0, cid, (r,), returned))
+                    victims.append((0.0, 0.0, cid, (r,), native_blocks[r.request_id]))
                 continue
             if (len(requests) > maximum or
                 len(requests) + len(chain.observed.get(member.stage, ())) != member.widths[member.stage]):
@@ -353,8 +356,7 @@ class WorkflowPlanner:
             floor = goal["score"] * (2.0 if member.stage > 0 else 1.5)
             # A live request could still resume later, including a zero-probability estimate.
             recompute = sum(r.prompt + r.generated for r in requests) / self.forecaster.prefill_unit
-            returned = sum(max(native_blocks[r.request_id], self.lookahead_blocks(r, block_size))
-                           for r in requests)
+            returned = sum(native_blocks[r.request_id] for r in requests)
             victims.append((floor, recompute, cid, requests, returned))
         if not victims:
             return None
@@ -375,24 +377,27 @@ class WorkflowPlanner:
             need_slots = max(0, len(siblings) - candidate_slots)
             if need_slots > maximum:
                 continue
-            if need_slots == 0 and needed <= free_blocks:
+            if need_slots == 0 and needed <= available_now:
                 continue  # Already fits without preemption.
             goal = self._estimate_goal(cid, member, chain, siblings, now, token_seconds)
             if not goal["probability"] or not goal.get("remaining_work"):
                 continue
             rep_boost = 2.0 if member.stage > 0 else 1.0
-            picked, cost, freed, floor = [], 0.0, free_blocks, 0.0
+            picked, cost, released, floor = [], 0.0, 0, 0.0
+            reserved = planned_blocks
             for price, extra, _, cohort, returned in victims:
                 if len(picked) + len(cohort) > maximum:
                     continue
                 picked.extend(r.request_id for r in cohort)
                 cost += extra
-                freed += returned
+                released += returned
+                reserved -= sum(running_growth.get(r.request_id, 0) for r in cohort)
                 floor = max(floor, price)
-                if len(picked) >= need_slots and freed >= needed:
+                available = free_blocks + released - reserved
+                if len(picked) >= need_slots and available >= needed:
                     adjusted = (goal["expected_credited_tokens"] / (goal["remaining_work"] + cost)) * rep_boost
                     left_slots = candidate_slots + len(picked) - len(siblings)
-                    left_blocks = freed - needed
+                    left_blocks = available - needed
                     keep = set()
                     threshold = floor
                     for i, admission in ranked_admissions:
@@ -541,20 +546,38 @@ class WorkflowPlanner:
             siblings.sort(key=lambda r: self.bindings[r.request_id][0].member)
             need = sum(self.lookahead_blocks(r, block_size) for r in siblings)
             if active:
-                continuations.append((chain.deadline, cid, siblings, need))
+                continuations.append((chain.deadline, cid, member, chain, siblings, active, need))
             else:
                 ready.append((cid, member, chain, siblings, need))
 
-        for _, _, siblings, need in sorted(continuations, key=lambda item: item[:2]):
+        ready_forecasts = {}
+
+        def viable_now(cid, member, chain, requests, *, is_ready=False):
+            nonlocal refresh_at
+            goal = self._estimate_goal(cid, member, chain, requests, now, token_seconds)
+            if is_ready:
+                ready_forecasts[cid] = goal
+            if not goal.get("supported", True):
+                return True  # Unknown feasibility is not evidence of a zero return.
+            if not goal["probability"]:
+                return False
+            minimum = goal.get("critical_min_seconds")
+            if minimum is not None:
+                refresh_at = min(refresh_at, math.nextafter(chain.deadline - minimum, math.inf))
+            return True
+
+        for _, cid, member, chain, siblings, active, need in sorted(continuations, key=lambda item: item[:2]):
             if len(siblings) <= slots and need <= free_blocks:
+                if not viable_now(cid, member, chain, [*active, *siblings]):
+                    continue
                 visible.extend(r.request_id for r in siblings)
                 slots -= len(siblings)
                 free_blocks -= need
             elif len(siblings) <= slots:
                 kv_deferred = True
 
-        # O(1) fast-track continuation for any already-admitted chain's successor stage,
-        # decoupled from the 120ms empty-slot handoff reservation TTL.
+        # Check only dispatchable successors, not a full FIT pass over the queue.
+        # The fast-track priority itself is independent of the 120ms reservation.
         fast_track = []
         scores = {}
         eligible = sorted(
@@ -563,9 +586,12 @@ class WorkflowPlanner:
         )
         held = self._handoff_slots(handoffs, slots)
         taken = set()
-        for cid, _, chain, siblings, need in eligible:
+        for cid, member, chain, siblings, need in eligible:
             usable_slots = slots - sum(held.values()) + held.get(cid, 0)
             if len(siblings) <= usable_slots and need <= free_blocks:
+                if not viable_now(cid, member, chain, siblings, is_ready=True):
+                    held.pop(cid, None)
+                    continue
                 ids = [r.request_id for r in siblings]
                 visible.extend(ids)
                 fast_track.extend(ids)
@@ -581,9 +607,12 @@ class WorkflowPlanner:
 
         reserved = sum(held.values())
         slots -= reserved
+        disproven = {cid for cid, goal in ready_forecasts.items()
+                     if not goal["probability"] and goal.get("supported", True)}
+        cached_ready = [r for r in ready if r[0] not in disproven] if disproven else ready
 
         wide, wakeup = self._wide_reservation(
-            ready, self._wide_candidates, slots=slots, free_blocks=free_blocks, now=now,
+            cached_ready, self._wide_candidates, slots=slots, free_blocks=free_blocks, now=now,
             token_seconds=token_seconds, running=running,
         )
         refresh_at = min(refresh_at, wakeup)
@@ -611,7 +640,7 @@ class WorkflowPlanner:
         admissions = []
         blocked_cohorts = False
         if reuse_standby and slots and self.standby:
-            by_chain = {r[0]: r for r in ready}
+            by_chain = {r[0]: r for r in ready if r[0] not in disproven}
             promoted = set()
             remaining_standby = []
             for previous in self.standby:
@@ -657,7 +686,9 @@ class WorkflowPlanner:
             blocked_goals = []
             wide_options = []
             for cid, member, chain, siblings, need in ready:
-                goal = self._estimate_goal(cid, member, chain, siblings, now, token_seconds)
+                goal = ready_forecasts.get(cid)
+                if goal is None:
+                    goal = self._estimate_goal(cid, member, chain, siblings, now, token_seconds)
                 all_goals.append(goal)
                 if goal["probability"] == 0 and goal.get("supported", True):
                     chain.admitted_score = None
@@ -704,8 +735,10 @@ class WorkflowPlanner:
                     continued_chains=continued, continued_incumbent_factor=2.0,
                 )
             if chosen is None:
-                # No usable FIT donor: expose only whole cohorts, in arrival order.
-                for g in sorted(fit_goals, key=lambda goal: goal["arrival"]):
+                # No usable FIT donor: do not let unknown feasibility make
+                # supported, already disproven candidates bypass the check.
+                unknown = (g for g in fit_goals if not g.get("supported", True))
+                for g in sorted(unknown, key=lambda goal: goal["arrival"]):
                     views = g["members"]
                     need = sum(blocks(v, block_size) for v in views)
                     if len(views) <= slots and need <= free_blocks:

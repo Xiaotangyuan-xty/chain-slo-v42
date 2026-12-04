@@ -243,14 +243,82 @@ class NativeTests(unittest.TestCase):
         scheduler._workflow_token_seconds_ema = 0.04
         self.assertAlmostEqual(scheduler._workflow_token_seconds(), 0.04, places=5)
 
-    def _ranked_request(self, rid, cid, *, width=1, member=0, prompt=8):
+    def _ranked_request(self, rid, cid, *, width=1, member=0, prompt=8, cap=64):
         from vllm import SamplingParams
         from vllm.v1.request import Request
 
         meta = dict(chain_id=cid, domain="bbh", stage_widths=[width], stage=0, member=member,
-                    deadline_unix_s=self.deadline, generation_caps=[64])
+                    deadline_unix_s=self.deadline, generation_caps=[cap])
         return Request(rid, [10] * prompt,
-                       SamplingParams(max_tokens=64, extra_args={"ours1": json.dumps(meta)}), None)
+                       SamplingParams(max_tokens=cap, extra_args={"ours1": json.dumps(meta)}), None)
+
+    def _kv_pressure_case(self):
+        from ours1.v1_policy import Plan
+        from test_policy import MockForecaster
+
+        s = self.scheduler
+        s.workflow_planner.forecaster = MockForecaster()
+        old = self._ranked_request("old", "old", prompt=96)
+        s.add_request(old)
+        self.finish_step(s.schedule())
+        s.workflow_planner.chains["old"].deadline = time.monotonic() - 1
+        urgent = self._ranked_request("urgent", "urgent", prompt=112, cap=48)
+        s.add_request(urgent)
+        s._workflow_plan = Plan((), remaining_slots=1)
+        pool = s.kv_cache_manager.block_pool
+        pins = pool.get_new_blocks(pool.get_num_free_blocks() - 2)
+        self.addCleanup(pool.free_blocks, pins)
+        self.assertEqual(s._workflow_kv_usage(s._workflow_view(old)), (6, 4))
+        return s, pool, pins, old, urgent
+
+    def test_native_allocator_rejects_eight_blocks_then_admits_at_ten(self):
+        from unittest.mock import patch
+        from ours1.v1_policy import Displacement
+        from vllm.v1.request import RequestStatus
+
+        s, pool, pins, old, urgent = self._kv_pressure_case()
+
+        def try_move():
+            s._workflow_displace([urgent], [old], pool.get_num_free_blocks(), time.monotonic(), 0.05)
+
+        try_move()
+        self.assertEqual(old.status, RequestStatus.RUNNING)
+        self.assertEqual(pool.get_num_free_blocks(), 2)
+        # An optimistic proposal still cannot pass the native preflight.
+        with patch.object(s.workflow_planner, "propose_displacement",
+                          return_value=Displacement(("old",), ("urgent",), 1.0, 1.0, 0.0)):
+            try_move()
+        self.assertEqual(old.status, RequestStatus.RUNNING)
+        self.assertEqual(pool.get_num_free_blocks(), 2)
+        pool.free_blocks(pins[:2])
+        del pins[:2]
+        try_move()
+        self.assertEqual(old.status, RequestStatus.PREEMPTED)
+        self.assertEqual(pool.get_num_free_blocks(), 10)
+        self.assertEqual(s._workflow_plan.visible, ("urgent",))
+        step = s.schedule()
+        self.assertEqual({req.req_id for req in step.scheduled_new_reqs}, {"urgent"})
+        self.assertLess(pool.get_num_free_blocks(), 10)
+
+    def test_native_displacement_fails_closed_if_release_is_short(self):
+        from unittest.mock import patch
+        from vllm.v1.request import RequestStatus
+
+        s, pool, pins, old, urgent = self._kv_pressure_case()
+        pool.free_blocks(pins[:2])
+        del pins[:2]
+        real_preempt = s._preempt_request
+
+        def short_release(request, stamp):
+            real_preempt(request, stamp)
+            pins.extend(pool.get_new_blocks(1))
+
+        with patch.object(s, "_preempt_request", side_effect=short_release):
+            s._workflow_displace([urgent], [old], pool.get_num_free_blocks(), time.monotonic(), 0.05)
+        self.assertEqual(old.status, RequestStatus.PREEMPTED)
+        self.assertEqual(pool.get_num_free_blocks(), 9)
+        self.assertFalse(s._workflow_plan.visible)
+        self.assertIsNone(s._workflow_signature)
 
     def test_active_displacement_preserves_the_high_score_planned_cohort(self):
         from test_policy import MockForecaster
@@ -272,6 +340,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(set(step.num_scheduled_tokens), {"old", "strong", "weak"})
 
     def test_wide_bank_accumulates_native_slots_without_preemption(self):
+        from io import StringIO
         from test_policy import MockForecaster
         from vllm import SamplingParams
         from vllm.v1.request import Request, RequestStatus
@@ -283,6 +352,7 @@ class NativeTests(unittest.TestCase):
         for i in range(3):
             s.add_request(Request(f"plain{i}", [10], SamplingParams(max_tokens=64), None))
         self.finish_step(s.schedule())
+        s._workflow_slot_trace = StringIO()
         s.add_request(self._ranked_request("narrow", "narrow", prompt=100))
         for i in range(3):
             s.add_request(self._ranked_request(f"w{i}", "wide", width=3, member=i, prompt=20))
@@ -298,6 +368,8 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(s._workflow_plan.wide_admitted, ("w0", "w1", "w2"))
         self.assertEqual({r.req_id for r in step.scheduled_new_reqs}, {"w0", "w1", "w2"})
         self.assertFalse(step.preempted_req_ids)
+        trace = [row.split()[1:] for row in s._workflow_slot_trace.getvalue().splitlines()]
+        self.assertEqual(trace, [["1", "1"], ["2", "2"], ["0", "0"]])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from first_stage import observations, report_group
+from launch_pair import slot_steps
 from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
@@ -22,6 +23,18 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(result["reference"]["restricted_mean_wait_s"], 5)
         self.assertEqual(result["candidate"]["restricted_mean_wait_s"], 4)
         self.assertEqual(result["paired_observed_median_delta_s"], -2)
+        self.assertEqual(result["restricted_mean_wait_delta_s"], -1)
+
+    def test_slot_steps_counts_only_banks_and_empty_slots_in_measured_window(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "http").mkdir()
+            dump(work / "http" / "START.json", dict(origin=10, cutoff=20))
+            (work / "slot-steps.log").write_text("9 2 2\n10 2 1\n12 0 3\n19 1 0\n20 2 2\n")
+            self.assertEqual(slot_steps(work), dict(
+                model_steps=3, bank_model_steps=2, reserved_slot_steps=3,
+                empty_slot_steps=4, reserved_and_empty_slot_steps=1,
+            ))
 
     def stream(self, target=2):
         return Stream(dict(target=target, output_tokens=0, finish_reason=None))

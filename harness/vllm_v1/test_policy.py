@@ -262,6 +262,53 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.forecaster.calls, calls_before)
         self.assertEqual([s.chain_id for s in self.planner.standby], ["cw"])
 
+    def test_known_infeasible_successor_cannot_bypass_fit_while_busy(self):
+        class CurrentFit(MockForecaster):
+            def estimate(self, meta, stage, views, slack, token_seconds):
+                g = super().estimate(meta, stage, views, slack, token_seconds)
+                return dict(g, probability=0.0, score=0.0) if stage == 1 else g
+
+        self.planner = WorkflowPlanner(CurrentFit())
+        self.bind("s0", member("follow", widths=(1, 2)))
+        self.planner.record_dispatch("s0", 80)
+        self.planner.finish("s0", succeeded=True, prompt=32, generated=8, now=NOW)
+        for i in range(2):
+            self.bind(f"s{i+1}", member("follow", widths=(1, 2), stage=1, index=i))
+        self.bind("live", member("live", widths=(1,)))
+        waiting = [view("s1"), view("s2"), view("live")]
+        p = self.plan(waiting, [view("running")], slots=2, now=NOW + 0.01)
+        self.assertEqual(p.visible, ("live",))
+        self.assertFalse(p.fast_track)
+        self.assertEqual(p.handoff_reserved, 0)
+        # Partial execution does not allow the remaining sibling to bypass D1.
+        p = self.plan(waiting[1:], [view("s1")], slots=2, now=NOW + 0.02)
+        self.assertEqual(p.visible, ("live",))
+        # Idle best effort is still intentional, not represented as fast-track.
+        p = self.plan(waiting[:2], slots=2, now=NOW + 0.2)
+        self.assertEqual(p.visible, ("s1", "s2"))
+        self.assertFalse(p.fast_track)
+
+    def test_forecast_growth_does_not_supply_missing_physical_blocks(self):
+        self.bind("old", member("old", widths=(1,), deadline=1))
+        self.bind("new", member("new", widths=(1,)))
+        waiting, running = [view("new", prompt=112, cap=48)], [view("old", prompt=96, cap=64)]
+        self.assertEqual(self.planner.lookahead_blocks(waiting[0], 16), 10)
+        self.assertEqual(self.planner.lookahead_blocks(running[0], 16), 10)
+        args = dict(native_blocks={"old": 6}, running_growth={"old": 4}, block_size=16,
+                    now=NOW + 2, token_seconds=0.05)
+        self.assertIsNone(self.planner.propose_displacement(waiting, running, free_blocks=2, **args))
+        self.assertEqual(
+            self.planner.propose_displacement(waiting, running, free_blocks=4, **args).victims, ("old",),
+        )
+        # Freeing the victim's growth does not pay for the prefix or survivor.
+        self.assertIsNone(self.planner.propose_displacement(
+            waiting, running, free_blocks=4, prefix_blocks=1, **args,
+        ))
+        with_survivor = dict(args, running_growth={"old": 4, "survivor": 1})
+        self.assertIsNone(self.planner.propose_displacement(
+            waiting, running + [view("survivor")], free_blocks=4, **with_survivor,
+        ))
+
     def test_busy_running_does_not_admit_zero_probability_best_effort_single(self):
         class ZeroProbForecaster(MockForecaster):
             def estimate(self, meta, stage, views, slack, token_seconds):
@@ -296,7 +343,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(after.handoff_reserved, 0)
         self.assertEqual(after.fast_track, ("a1_0", "a1_1", "a1_2"))
         self.assertEqual(after.visible, ("a1_0", "a1_1", "a1_2"))
-        self.assertEqual(self.forecaster.calls, calls_before)
+        self.assertEqual(self.forecaster.calls, calls_before + 1)
 
     def test_displacement_continued_boost_partial_slots_and_zero_recompute_for_expired(self):
         # 1) Stage-1 successor gets 2.0x boost and beats equal-score Stage-0 incumbent (1.5x).
@@ -450,6 +497,17 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(released.wide_reserved, 0)
         self.assertEqual(released.visible, ("narrow",))
         self.assertAlmostEqual(released.refresh_at, NOW + 5.1)
+
+    def test_disabled_wide_bank_leaves_narrow_admission_unchanged(self):
+        self.planner = WorkflowPlanner(self.forecaster, wide_hold_seconds=0)
+        for i in range(3):
+            self.bind(f"w{i}", member("wide", widths=(3,), index=i))
+        self.bind("narrow", member("narrow", widths=(1,)))
+        waits = [view(f"w{i}", prompt=50) for i in range(3)] + [view("narrow")]
+        result = self.plan(waits, [view("running")], slots=1, now=NOW + 3)
+        self.assertEqual(result.visible, ("narrow",))
+        self.assertFalse(result.wide_reserved)
+        self.assertIsNone(result.wide_target)
 
 
 if __name__ == "__main__":

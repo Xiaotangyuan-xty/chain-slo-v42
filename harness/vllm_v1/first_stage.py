@@ -16,13 +16,14 @@ def observations(roots, start, topology):
     cutoff, origin = start["cutoff"], start["origin"]
     result = {}
     for root in roots:
-        if root["phase"] != "main" or tuple(root["topology"]) != topology:
+        shape = tuple(root["topology"])
+        if root["phase"] != "main" or (shape != topology if topology is not None else shape[0] != 1):
             continue
         planned, deadline = root["planned"], root["deadline"]
         limit = min(deadline, cutoff) - planned
         stage = root["stages"][0] if root["stages"] else []
         stamps = [req["first_token"] for req in stage]
-        stamp = max(stamps) if len(stamps) == topology[0] and all(
+        stamp = max(stamps) if len(stamps) == shape[0] and all(
             t is not None and t < cutoff for t in stamps
         ) else None
         wait = stamp - planned if stamp is not None else None
@@ -56,7 +57,9 @@ def report_group(reference, candidate):
 
     deltas = [candidate[cid][2] - reference[cid][2] for cid in reference
               if candidate[cid][2] is not None and reference[cid][2] is not None]
-    return dict(reference=report(reference), candidate=report(candidate),
+    before, after = report(reference), report(candidate)
+    return dict(reference=before, candidate=after,
+                restricted_mean_wait_delta_s=after["restricted_mean_wait_s"] - before["restricted_mean_wait_s"],
                 paired_observed=len(deltas),
                 paired_observed_median_delta_s=median(deltas) if deltas else None)
 
@@ -77,6 +80,9 @@ def main():
                   same_attempted_inputs=pair["same_attempted_inputs"])
     for shape in WIDE_ROOTS:
         result[",".join(map(str, shape))] = report_group(*(observations(*raw, shape) for raw in artifacts))
+    narrow = [observations(*raw, None) for raw in artifacts]
+    if any(narrow):
+        result["width_1_roots"] = report_group(*narrow)
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

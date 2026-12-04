@@ -54,7 +54,10 @@ class ChainScheduler(ReplayScheduler):
         fit = StageForecaster.load(Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)))
         if not fit.records:
             raise ValueError("Ours1 V1 requires a nonempty frozen FIT bank")
-        self.workflow_planner = WorkflowPlanner(fit)
+        wide_bank = os.environ.get("OURS1_V1_WIDE_BANK", "1")
+        if wide_bank not in ("0", "1"):
+            raise ValueError("OURS1_V1_WIDE_BANK must be 0 or 1")
+        self.workflow_planner = WorkflowPlanner(fit, wide_hold_seconds=2.0 if wide_bank == "1" else 0.0)
         self._workflow_plan = Plan(())
         self._workflow_signature = None
         self._workflow_native_free = 0
@@ -71,6 +74,8 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_invalid_metadata = set()
         audit_path = os.environ.get("OURS1_V1_SMOKE_AUDIT")
         self._workflow_audit = Path(audit_path) if audit_path else None
+        slot_path = os.environ.get("OURS1_V1_SLOT_TRACE")
+        self._workflow_slot_trace = Path(slot_path).open("x", buffering=1, encoding="utf-8") if slot_path else None
         self._workflow_audit_dispatched = set()
         logger.info("Ours1 V1 scheduler: %d frozen FIT records, sha256=%s",
                     fit.active_fit_record_count, fit.fit_sha256)
@@ -129,32 +134,35 @@ class ChainScheduler(ReplayScheduler):
             request.max_tokens, request.arrival_time,
         )
 
+    def _workflow_kv_usage(self, view):
+        """Separate allocated blocks from blocks that really return to the free pool."""
+        groups = self.kv_cache_manager.get_blocks(view.request_id).blocks
+        unique = {b.block_id: b for b in (groups[0] if groups else ()) if not b.is_null}
+        reclaimable = sum(b.ref_cnt == 1 for b in unique.values())
+        lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
+        return reclaimable, max(0, lookahead - len(unique))
+
     def _workflow_displace(self, waiting, running, native_free, now, token_seconds):
         """Use V1's native preemption path, with no same-step victim resume."""
         self._workflow_last_displacement = self.current_step
         running_views = [self._workflow_view(r) for r in running]
         waiting_views = [self._workflow_view(r) for r in waiting]
-        native_blocks = {
-            r.request_id: len(self.kv_cache_manager.get_block_ids(r.request_id)[0])
-            for r in running_views
-        }
-        growth = sum(max(
-            0, self.workflow_planner.lookahead_blocks(r, self.block_size) - native_blocks[r.request_id],
-        ) for r in running_views)
+        usage = {r.request_id: self._workflow_kv_usage(r) for r in running_views}
+        native_blocks = {rid: counts[0] for rid, counts in usage.items()}
+        growth = {rid: counts[1] for rid, counts in usage.items()}
         plan = self._workflow_plan
         prefix_set = set(plan.prefix_visible)
         prefix_blocks = sum(
             self.workflow_planner.lookahead_blocks(r, self.block_size)
             for r in waiting_views if r.request_id in prefix_set
         )
-        avail_free = native_free - growth - prefix_blocks
         move = self.workflow_planner.propose_displacement(
             waiting_views, running_views,
-            native_blocks=native_blocks, free_blocks=avail_free,
+            native_blocks=native_blocks, free_blocks=native_free,
             block_size=self.block_size, now=now, token_seconds=token_seconds,
             slots=plan.remaining_slots, skip_waiting=plan.prefix_visible,
             handoff_by_chain=plan.handoff_by_chain, admissions=plan.admissions,
-            target_chain=plan.wide_target,
+            target_chain=plan.wide_target, running_growth=growth, prefix_blocks=prefix_blocks,
         )
         if move is None:
             return
@@ -163,9 +171,29 @@ class ChainScheduler(ReplayScheduler):
         if not all(self._request_blocks_can_be_freed(r) and r.num_in_flight_tokens == 0 for r in victims):
             return
         victims_set = set(move.victims)
+        visible = plan.prefix_visible + move.replacement + move.retained
+        targets = set(visible)
+        fresh_usage = {r.request_id: self._workflow_kv_usage(r) for r in running_views}
+        needed = sum(
+            self.workflow_planner.lookahead_blocks(r, self.block_size)
+            for r in waiting_views if r.request_id in targets
+        ) + sum(g for rid, (_, g) in fresh_usage.items() if rid not in victims_set)
+        pool = self.kv_cache_manager.block_pool
+        expected_free = pool.get_num_free_blocks() + sum(fresh_usage[rid][0] for rid in victims_set)
+        if expected_free < needed:
+            self._audit("replacement_kv_rejected", phase="before", free=expected_free, needed=needed)
+            return
         self.running = [r for r in self.running if r.request_id not in victims_set]
         for r in victims:
             self._preempt_request(r, now)
+        self._workflow_signature = None
+        actual_free = pool.get_num_free_blocks()
+        if actual_free < needed:
+            # Fail closed: do not expose an unfunded replacement or resume its
+            # victims this step. The next step replans from the actual pool.
+            self._workflow_plan = Plan(())
+            self._audit("replacement_kv_rejected", phase="after", free=actual_free, needed=needed)
+            return
         merged_scores = {
             rid: plan.admitted_scores[rid]
             for rid in plan.prefix_visible + move.retained
@@ -173,16 +201,16 @@ class ChainScheduler(ReplayScheduler):
         }
         merged_scores.update(dict.fromkeys(move.replacement, move.replacement_score))
         self._workflow_plan = replace(
-            plan, visible=plan.prefix_visible + move.replacement + move.retained,
+            plan, visible=visible,
             admitted_scores=merged_scores,
         )
         # Force a refresh after V1 consumed/partially consumed the replacement.
-        self._workflow_signature = None
         self._audit("replacement", victims=move.victims, replacement=move.replacement,
                     retained=move.retained, dropped=move.dropped,
                     own_handoff_slots=plan.handoff_by_chain.get(
                         self.workflow_planner.bindings[move.replacement[0]][0].chain_id, 0),
-                    effective_score=move.effective_score, victim_floor=move.victim_floor)
+                    effective_score=move.effective_score, victim_floor=move.victim_floor,
+                    actual_free_blocks=actual_free, required_blocks=needed)
 
     def schedule(self, throttle_prefills=False):
         step_start = time.monotonic()
@@ -192,7 +220,8 @@ class ChainScheduler(ReplayScheduler):
             r.request_id for r in running
             if r.num_computed_tokens >= r.num_prompt_tokens
         }
-        if not self.workflow_planner.bindings or not self.waiting:
+        planned_waiting = bool(self.workflow_planner.bindings and self.waiting)
+        if not planned_waiting:
             output = super().schedule(throttle_prefills)
         else:
             waiting = tuple(self.waiting)
@@ -325,6 +354,10 @@ class ChainScheduler(ReplayScheduler):
         for request in output.scheduled_new_reqs:
             rid = request.req_id
             self.workflow_planner.record_dispatch(rid, self._workflow_plan.admitted_scores.get(rid))
+        if self._workflow_slot_trace is not None and output.num_scheduled_tokens:
+            held = self._workflow_plan.wide_reserved if planned_waiting else 0
+            idle_slots = max(0, self.max_num_active_reqs - len(self.running) - self.num_waiting_for_streaming_input)
+            self._workflow_slot_trace.write(f"{step_start:.9f} {held} {idle_slots}\n")
         if self._workflow_audit is not None:
             fast = set(self._workflow_plan.fast_track)
             refill = set(self._workflow_plan.standby_refill)
@@ -355,6 +388,13 @@ class ChainScheduler(ReplayScheduler):
                         (1.0 - alpha) * self._workflow_token_seconds_ema + alpha * clamped
                     )
         return super().update_from_output(scheduler_output, model_runner_output)
+
+    def shutdown(self):
+        try:
+            return super().shutdown()
+        finally:
+            if self._workflow_slot_trace is not None:
+                self._workflow_slot_trace.close()
 
     def _free_request(self, request, delay_free_blocks=False):
         result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
