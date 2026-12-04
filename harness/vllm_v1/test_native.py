@@ -164,6 +164,85 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(victim.num_computed_tokens, 0)
         self.assertEqual(victim.num_output_tokens, 1)
 
+    def test_partial_slot_displacement_rescues_wide_cohort_and_respects_cooldown(self):
+        from test_policy import MockForecaster
+        from vllm import SamplingParams
+        from vllm.v1.request import Request
+
+        scheduler = self.scheduler
+        scheduler._workflow_allow_preemption = True
+        scheduler.workflow_planner.forecaster = MockForecaster()
+
+        def req(rid, cid, *, widths, member=0, prompt_len=8, deadline=None):
+            meta = dict(chain_id=cid, domain="bbh", stage_widths=widths, stage=0, member=member,
+                        deadline_unix_s=self.deadline if deadline is None else deadline,
+                        generation_caps=[16])
+            return Request(
+                rid, [10] * prompt_len,
+                SamplingParams(max_tokens=16, extra_args={"ours1": json.dumps(meta)}), None,
+            )
+
+        # Fill 1 of 2 slots with an already-overdue chain, leaving slots=1.
+        scheduler.add_request(req("old", "old_c", widths=[1], prompt_len=8, deadline=time.time() + 0.01))
+        step1 = scheduler.schedule()
+        self.assertEqual(set(step1.num_scheduled_tokens), {"old"})
+        self.finish_step(step1)
+        time.sleep(0.03)
+        # Now a width-2 cohort arrives while slots=1; partial-slot displacement should evict 'old'.
+        wide_deadline = time.time() + 120.0
+        scheduler.add_request(req("w0", "wide", widths=[2], member=0, prompt_len=64, deadline=wide_deadline))
+        scheduler.add_request(req("w1", "wide", widths=[2], member=1, prompt_len=64, deadline=wide_deadline))
+        step2 = scheduler.schedule()
+        self.assertEqual(set(step2.preempted_req_ids), {"old"})
+        self.assertTrue({"w0", "w1"}.issubset(set(step2.num_scheduled_tokens)))
+
+    def test_event_driven_cooldown_catches_missed_arrivals_and_ema_timing(self):
+        from test_policy import MockForecaster
+        from vllm import SamplingParams
+        from vllm.v1.request import Request
+
+        scheduler = self.scheduler
+        forecaster = MockForecaster()
+        scheduler.workflow_planner.forecaster = forecaster
+
+        def req(rid, cid, prompt_len=8):
+            meta = dict(chain_id=cid, domain="bbh", stage_widths=[1], stage=0, member=0,
+                        deadline_unix_s=time.time() + 120.0, generation_caps=[16])
+            return Request(
+                rid, [10] * prompt_len,
+                SamplingParams(max_tokens=16, extra_args={"ours1": json.dumps(meta)}), None,
+            )
+
+        # Step 0: admit 'a' with FIT (slots=2 -> 1 after 'a' starts).
+        scheduler.add_request(req("a", "ca", prompt_len=16))
+        s0 = scheduler.schedule()
+        self.assertEqual(set(s0.num_scheduled_tokens), {"a"})
+        calls_after_s0 = forecaster.calls
+        self.assertGreater(calls_after_s0, 0)
+        self.finish_step(s0)
+
+        # Arrival during 15-step cooldown with slots=1 should NOT trigger full FIT yet.
+        scheduler.add_request(req("b", "cb", prompt_len=32))
+        s1 = scheduler.schedule()
+        self.assertEqual(forecaster.calls, calls_after_s0)
+        self.assertEqual(set(s1.num_scheduled_tokens), {"a"})
+        self.finish_step(s1)
+
+        # Once cooldown expires, the previously unplanned arrival 'b' MUST trigger FIT and admit.
+        scheduler.current_step += scheduler._workflow_plan_cooldown
+        s2 = scheduler.schedule()
+        self.assertGreater(forecaster.calls, calls_after_s0)
+        self.assertIn("b", s2.num_scheduled_tokens)
+
+        # EMA token_seconds ignores tiny single-request steps when max_num_active_reqs >= 2
+        # and returns clamped blended value once >= 8 samples exist.
+        scheduler._workflow_decode_steps.clear()
+        scheduler._workflow_token_seconds_ema = None
+        for _ in range(10):
+            scheduler._workflow_decode_steps.append(0.04)
+        scheduler._workflow_token_seconds_ema = 0.04
+        self.assertAlmostEqual(scheduler._workflow_token_seconds(), 0.04, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

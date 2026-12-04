@@ -194,7 +194,10 @@ async def replay(url, model, main, warmup, manifest, out):
             async def run_member(sid, member, row):
                 payload = build_payload(model, chain, stages, job["domain"], sid, member, deadline_unix)
                 stream = Stream(row)
-                row["start"] = now()
+                started = now()
+                if started >= cutoff:
+                    raise asyncio.CancelledError
+                row["start"] = started
                 async with session.post(url, json=payload) as res:
                     if res.status != 200:
                         body = (await res.content.read(256)).decode(errors="replace")

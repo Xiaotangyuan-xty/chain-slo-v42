@@ -59,10 +59,15 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_signature = None
         self._workflow_native_free = 0
         self._workflow_allow_preemption = os.environ.get("OURS1_V1_PREEMPTION", "0") == "1"
-        self._workflow_rebalance_pending = False
+        self._workflow_plan_cooldown = 15
+        self._workflow_last_plan_step = -15
+        self._workflow_last_planned_waiting = None
+        self._workflow_standby_filtered = False
         self._workflow_last_displacement = -15
         self._workflow_decode_dispatch = None
-        self._workflow_decode_steps = deque(maxlen=32)
+        self._workflow_decode_steps = deque(maxlen=128)
+        self._workflow_token_seconds_ema = None
+        self._workflow_token_seconds_alpha = 0.04
         self._workflow_invalid_metadata = set()
         audit_path = os.environ.get("OURS1_V1_SMOKE_AUDIT")
         self._workflow_audit = Path(audit_path) if audit_path else None
@@ -76,6 +81,18 @@ class ChainScheduler(ReplayScheduler):
             with self._workflow_audit.open("a", encoding="utf-8") as stream:
                 json.dump(dict(event=event, **fields), stream)
                 stream.write("\n")
+
+    def _workflow_token_seconds(self):
+        steps = self._workflow_decode_steps
+        if len(steps) >= 8:
+            recent_med = statistics.median(list(steps)[-32:])
+            ema = (
+                self._workflow_token_seconds_ema
+                if self._workflow_token_seconds_ema is not None
+                else recent_med
+            )
+            return max(0.01, min(0.2, 0.70 * ema + 0.30 * recent_med))
+        return 0.05
 
     def add_request(self, request):
         params = request.sampling_params
@@ -92,8 +109,6 @@ class ChainScheduler(ReplayScheduler):
                 self.workflow_planner.register(
                     request.request_id, member, now=time.monotonic(), wall_now=time.time()
                 )
-                if self._workflow_allow_preemption and len(self.running) >= self.max_num_active_reqs:
-                    self._workflow_rebalance_pending = True
                 self._audit("bind", request_id=request.request_id, chain_id=member.chain_id,
                             stage=member.stage, member=member.member, widths=member.widths)
             except ValueError as exc:
@@ -114,9 +129,12 @@ class ChainScheduler(ReplayScheduler):
             request.max_tokens, request.arrival_time,
         )
 
-    def _workflow_displace(self, waiting, running, native_free, now, token_seconds):
+    def _workflow_displace(self, waiting, running, native_free, now, token_seconds, *,
+                           slots=0, prefix_visible=(), min_replacement_score=0.0):
         """Use V1's native preemption path, with no same-step victim resume."""
+        self._workflow_last_displacement = self.current_step
         running_views = [self._workflow_view(r) for r in running]
+        waiting_views = [self._workflow_view(r) for r in waiting]
         native_blocks = {
             r.request_id: len(self.kv_cache_manager.get_block_ids(r.request_id)[0])
             for r in running_views
@@ -124,10 +142,18 @@ class ChainScheduler(ReplayScheduler):
         growth = sum(max(
             0, self.workflow_planner.lookahead_blocks(r, self.block_size) - native_blocks[r.request_id],
         ) for r in running_views)
+        prefix_set = set(prefix_visible)
+        prefix_blocks = sum(
+            self.workflow_planner.lookahead_blocks(r, self.block_size)
+            for r in waiting_views if r.request_id in prefix_set
+        )
+        avail_free = native_free - growth - prefix_blocks
         move = self.workflow_planner.propose_displacement(
-            [self._workflow_view(r) for r in waiting], running_views,
-            native_blocks=native_blocks, free_blocks=native_free - growth,
+            waiting_views, running_views,
+            native_blocks=native_blocks, free_blocks=avail_free,
             block_size=self.block_size, now=now, token_seconds=token_seconds,
+            slots=slots, skip_waiting=prefix_visible,
+            min_replacement_score=min_replacement_score,
         )
         if move is None:
             return
@@ -139,17 +165,23 @@ class ChainScheduler(ReplayScheduler):
         self.running = [r for r in self.running if r.request_id not in victims_set]
         for r in victims:
             self._preempt_request(r, now)
+        merged_scores = {
+            rid: self._workflow_plan.admitted_scores[rid]
+            for rid in prefix_visible
+            if rid in self._workflow_plan.admitted_scores
+        }
+        merged_scores.update(dict.fromkeys(move.replacement, move.replacement_score))
         self._workflow_plan = replace(
-            self._workflow_plan, visible=move.replacement,
-            admitted_scores=dict.fromkeys(move.replacement, move.replacement_score),
+            self._workflow_plan, visible=tuple(prefix_visible) + move.replacement,
+            admitted_scores=merged_scores,
         )
         # Force a refresh after V1 consumed/partially consumed the replacement.
         self._workflow_signature = None
-        self._workflow_last_displacement = self.current_step
         self._audit("replacement", victims=move.victims, replacement=move.replacement,
                     effective_score=move.effective_score, victim_floor=move.victim_floor)
 
     def schedule(self, throttle_prefills=False):
+        step_start = time.monotonic()
         self._workflow_decode_dispatch = None
         running = tuple(self.running)
         decode = {
@@ -163,54 +195,103 @@ class ChainScheduler(ReplayScheduler):
             waiting_ids = tuple(r.request_id for r in waiting)
             slots = max(0, self.max_num_active_reqs - len(running)
                         - self.num_waiting_for_streaming_input)
-            now = time.monotonic()
-            signature = (waiting_ids, tuple(r.request_id for r in running),
-                         slots, self.workflow_planner.epoch)
+            now = step_start
             native_free = self.kv_cache_manager.block_pool.get_num_free_blocks()
-            steps = self._workflow_decode_steps
-            seconds = statistics.median(steps) if len(steps) >= 8 else 0.05
-            if (
-                signature != self._workflow_signature or now >= self._workflow_plan.refresh_at
-                or (self._workflow_plan.kv_deferred and native_free > self._workflow_native_free)
-            ):
-                running_views = [self._workflow_view(r) for r in running]
-                # Native KV is already allocated for the running set. Charge
-                # only its upcoming growth against the unallocated pool.
-                growth = sum(max(
-                    0, self.workflow_planner.lookahead_blocks(r, self.block_size)
-                    - len(self.kv_cache_manager.get_block_ids(r.request_id)[0]),
-                ) for r in running_views)
-                fit_stats = self.workflow_planner.forecaster.stats
-                before = fit_stats["estimate_calls"]
-                old_waiting = self._workflow_signature[0] if self._workflow_signature is not None else ()
-                self._workflow_plan = self.workflow_planner.plan(
-                    [self._workflow_view(r) for r in waiting],
-                    running_views, slots=slots, free_blocks=max(0, native_free - growth),
-                    block_size=self.block_size, now=now, token_seconds=seconds,
-                    reuse_standby=set(waiting_ids).issubset(old_waiting),
-                )
-                self._workflow_signature = signature
-                self._workflow_native_free = native_free
-                if self._workflow_audit is not None:
-                    visible = set(self._workflow_plan.visible)
-                    self._audit("plan", visible=self._workflow_plan.visible,
-                                hidden=[rid for rid in waiting_ids if rid not in visible],
-                                fit_estimates=fit_stats["estimate_calls"] - before,
-                                native_free=native_free, running_growth=growth, slots=slots,
-                                fast_track=self._workflow_plan.fast_track,
-                                handoff_reserved=self._workflow_plan.handoff_reserved,
-                                standby_refill=self._workflow_plan.standby_refill)
-            if slots > 0:
-                self._workflow_rebalance_pending = False
-            elif (
-                self._workflow_rebalance_pending and not throttle_prefills
+            seconds = self._workflow_token_seconds()
+            can_displace = (
+                self._workflow_allow_preemption
+                and not throttle_prefills
                 and self.pause_state == PauseState.UNPAUSED
-                and self.current_step - self._workflow_last_displacement >= 15
-            ):
-                self._workflow_rebalance_pending = False
-                self._workflow_displace(waiting, running, native_free, now, seconds)
-                waiting = tuple(self.waiting)
-                waiting_ids = tuple(r.request_id for r in waiting)
+                and self.current_step - self._workflow_last_displacement >= self._workflow_plan_cooldown
+            )
+            if slots == 0:
+                # Preserve standby across full-batch arrivals and avoid scanning
+                # the entire waiting queue on every step when no slot is free.
+                self._workflow_plan = Plan(())
+                if can_displace and self.workflow_planner.has_ready_workflow(waiting, running, now):
+                    self._workflow_displace(waiting, running, native_free, now, seconds, slots=0)
+                    waiting = tuple(self.waiting)
+                    waiting_ids = tuple(r.request_id for r in waiting)
+            else:
+                signature = (waiting_ids, tuple(r.request_id for r in running),
+                             slots, self.workflow_planner.epoch)
+                cooldown_ready = (
+                    self.current_step - self._workflow_last_plan_step >= self._workflow_plan_cooldown
+                )
+                has_unplanned_arrival = (
+                    self._workflow_last_planned_waiting is None
+                    or not set(waiting_ids).issubset(self._workflow_last_planned_waiting)
+                )
+                kv_trigger = (
+                    self._workflow_plan.kv_deferred and native_free > self._workflow_native_free
+                )
+                standby_exhausted = (
+                    self._workflow_standby_filtered
+                    and not self.workflow_planner.standby
+                    and cooldown_ready
+                )
+                need_plan = (
+                    signature != self._workflow_signature
+                    or now >= self._workflow_plan.refresh_at
+                    or kv_trigger
+                    or (has_unplanned_arrival and cooldown_ready)
+                    or standby_exhausted
+                )
+                if need_plan:
+                    running_views = [self._workflow_view(r) for r in running]
+                    # Native KV is already allocated for the running set. Charge
+                    # only its upcoming growth against the unallocated pool.
+                    growth = sum(max(
+                        0, self.workflow_planner.lookahead_blocks(r, self.block_size)
+                        - len(self.kv_cache_manager.get_block_ids(r.request_id)[0]),
+                    ) for r in running_views)
+                    fit_stats = self.workflow_planner.forecaster.stats
+                    before = fit_stats["estimate_calls"]
+                    empty_trigger = not running
+                    time_trigger = now >= self._workflow_plan.refresh_at
+                    allow_fit = (
+                        empty_trigger
+                        or kv_trigger
+                        or time_trigger
+                        or (has_unplanned_arrival and cooldown_ready)
+                        or standby_exhausted
+                        or (not self.workflow_planner.standby and cooldown_ready)
+                    )
+                    reuse_standby = (not has_unplanned_arrival) or (not allow_fit)
+                    self._workflow_plan = self.workflow_planner.plan(
+                        [self._workflow_view(r) for r in waiting],
+                        running_views, slots=slots, free_blocks=max(0, native_free - growth),
+                        block_size=self.block_size, now=now, token_seconds=seconds,
+                        reuse_standby=reuse_standby, allow_fit=allow_fit,
+                    )
+                    self._workflow_signature = signature
+                    self._workflow_native_free = native_free
+                    if self._workflow_plan.fit_ran:
+                        self._workflow_last_plan_step = self.current_step
+                        self._workflow_last_planned_waiting = frozenset(waiting_ids)
+                        self._workflow_standby_filtered = self._workflow_plan.standby_filtered
+                    elif self._workflow_last_planned_waiting is not None:
+                        admitted_now = set(self._workflow_plan.fast_track) | set(self._workflow_plan.standby_refill)
+                        if admitted_now:
+                            self._workflow_last_planned_waiting = self._workflow_last_planned_waiting | admitted_now
+                    if self._workflow_audit is not None:
+                        visible = set(self._workflow_plan.visible)
+                        self._audit("plan", visible=self._workflow_plan.visible,
+                                    hidden=[rid for rid in waiting_ids if rid not in visible],
+                                    fit_estimates=fit_stats["estimate_calls"] - before,
+                                    native_free=native_free, running_growth=growth, slots=slots,
+                                    fast_track=self._workflow_plan.fast_track,
+                                    handoff_reserved=self._workflow_plan.handoff_reserved,
+                                    standby_refill=self._workflow_plan.standby_refill)
+                if can_displace and self._workflow_plan.blocked_cohorts:
+                    self._workflow_displace(
+                        waiting, running, native_free, now, seconds,
+                        slots=self._workflow_plan.remaining_slots,
+                        prefix_visible=self._workflow_plan.prefix_visible,
+                        min_replacement_score=self._workflow_plan.replaced_ready_floor,
+                    )
+                    waiting = tuple(self.waiting)
+                    waiting_ids = tuple(r.request_id for r in waiting)
             if self._workflow_plan.visible == waiting_ids:
                 output = super().schedule(throttle_prefills)
             else:
@@ -234,10 +315,12 @@ class ChainScheduler(ReplayScheduler):
                             and self.requests.get(r.request_id) is r and not r.is_finished()
                         )
                     )
-        if output.num_scheduled_tokens and all(
-            rid in decode and count == 1 for rid, count in output.num_scheduled_tokens.items()
+        min_decode_batch = min(4, self.max_num_active_reqs)
+        if (
+            len(output.num_scheduled_tokens) >= min_decode_batch
+            and all(rid in decode and count == 1 for rid, count in output.num_scheduled_tokens.items())
         ):
-            self._workflow_decode_dispatch = time.monotonic()
+            self._workflow_decode_dispatch = step_start
         for request in output.scheduled_new_reqs:
             rid = request.req_id
             self.workflow_planner.record_dispatch(rid, self._workflow_plan.admitted_scores.get(rid))
@@ -254,8 +337,18 @@ class ChainScheduler(ReplayScheduler):
     def update_from_output(self, scheduler_output, model_runner_output):
         if self._workflow_decode_dispatch is not None:
             duration = time.monotonic() - self._workflow_decode_dispatch
-            self._workflow_decode_steps.append(max(0.002, min(0.2, duration)))
             self._workflow_decode_dispatch = None
+            if duration >= 0.002:
+                clamped = min(0.2, duration)
+                self._workflow_decode_steps.append(clamped)
+                if self._workflow_token_seconds_ema is None:
+                    if len(self._workflow_decode_steps) >= 8:
+                        self._workflow_token_seconds_ema = statistics.median(self._workflow_decode_steps)
+                else:
+                    alpha = self._workflow_token_seconds_alpha
+                    self._workflow_token_seconds_ema = (
+                        (1.0 - alpha) * self._workflow_token_seconds_ema + alpha * clamped
+                    )
         return super().update_from_output(scheduler_output, model_runner_output)
 
     def _free_request(self, request, delay_free_blocks=False):

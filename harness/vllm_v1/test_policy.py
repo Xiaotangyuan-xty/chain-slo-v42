@@ -47,10 +47,10 @@ class PolicyTests(unittest.TestCase):
     def bind(self, rid, m):
         self.planner.register(rid, m, now=NOW, wall_now=WALL)
 
-    def plan(self, waits, running=(), *, slots=3, free=50, now=NOW, reuse_standby=False):
+    def plan(self, waits, running=(), *, slots=3, free=50, now=NOW, reuse_standby=False, allow_fit=True):
         return self.planner.plan(
             waits, running, slots=slots, free_blocks=free, block_size=16,
-            now=now, token_seconds=0.05, reuse_standby=reuse_standby,
+            now=now, token_seconds=0.05, reuse_standby=reuse_standby, allow_fit=allow_fit,
         )
 
     def finish(self, rid, success=True):
@@ -182,6 +182,155 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(set(move.victims), {"r1", "r2"})
         self.assertEqual(set(move.replacement), {"a", "b"})
         self.assertGreater(move.effective_score, move.victim_floor)
+
+    def test_expired_chain_successor_stays_late_and_never_breaks_displacement(self):
+        # Even with zero grace period, an already-expired successor must remain
+        # bound as late rather than falling back to highest-priority ordinary.
+        self.planner = WorkflowPlanner(self.forecaster, prune_grace_seconds=0.0)
+        self.bind("exp_s0", member("exp", stage=0, widths=(1, 1), deadline=10.0))
+        self.planner.finish("exp_s0", succeeded=True, prompt=32, generated=8, now=NOW + 12.0)
+        self.planner.register("timely_0", member("timely", stage=0, widths=(1,), deadline=100.0),
+                              now=NOW + 12.1, wall_now=WALL + 12.1)
+        self.assertNotIn("exp", self.planner.chains)
+        self.planner.register("exp_s1", member("exp", stage=1, widths=(1, 1), deadline=10.0),
+                              now=NOW + 12.2, wall_now=WALL + 12.2)
+        self.assertIn("exp_s1", self.planner.bindings)
+        plan = self.plan([view("exp_s1"), view("timely_0")], slots=1, now=NOW + 12.2)
+        self.assertEqual(plan.visible, ("timely_0",))
+
+        # Unbound ordinary traffic in waiting must not disable workflow displacement.
+        self.planner.register("run_exp", member("r_exp", stage=0, widths=(1,), deadline=5.0),
+                              now=NOW, wall_now=WALL)
+        move = self.planner.propose_displacement(
+            [view("plain_unbound"), view("timely_0", prompt=100)], [view("run_exp")],
+            native_blocks={"run_exp": 2}, free_blocks=100, block_size=16,
+            now=NOW + 12.2, token_seconds=0.05,
+        )
+        self.assertIsNotNone(move)
+        self.assertEqual(move.victims, ("run_exp",))
+        self.assertEqual(move.replacement, ("timely_0",))
+
+    def test_late_requests_never_steal_slots_from_wide_cohorts_or_handoffs(self):
+        for i in range(3):
+            self.bind(f"w{i}", member("wide3", stage=0, index=i, widths=(3, 1), deadline=100.0))
+        self.bind("late1", member("late_c1", stage=0, widths=(1,), deadline=1.0))
+        self.bind("late2", member("late_c2", stage=0, widths=(1,), deadline=1.0))
+        waits = [view(f"w{i}", prompt=120) for i in range(3)] + [view("late1"), view("late2")]
+        plan = self.plan(waits, [view("r0")], slots=2, now=NOW + 5.0)
+        self.assertEqual(plan.visible, ())
+        self.assertTrue(plan.blocked_cohorts)
+
+        # Handoff reservation must also block late requests when waiting has only late work.
+        p = WorkflowPlanner(self.forecaster)
+        p.register("c0", member("good", stage=0, widths=(1, 1), deadline=100.0), now=NOW, wall_now=WALL)
+        first = p.plan([view("c0")], [], slots=1, free_blocks=50, block_size=16, now=NOW, token_seconds=0.05)
+        p.record_dispatch("c0", first.admitted_scores["c0"])
+        p.finish("c0", succeeded=True, prompt=32, generated=8, now=NOW + 1.0)
+        p.register("late0", member("exp_only", stage=0, widths=(1,), deadline=0.5), now=NOW, wall_now=WALL)
+        held = p.plan([view("late0")], [], slots=1, free_blocks=50, block_size=16, now=NOW + 1.01, token_seconds=0.05)
+        self.assertEqual(held.visible, ())
+        self.assertEqual(held.handoff_reserved, 1)
+        # Once handoff expires and no live workflow exists, late drains normally.
+        drained = p.plan([view("late0")], [], slots=1, free_blocks=50, block_size=16, now=NOW + 1.2, token_seconds=0.05)
+        self.assertEqual(drained.visible, ("late0",))
+
+    def test_standby_preserved_across_full_batch_and_tracks_unselected_wide_cohorts(self):
+        self.bind("a", member("ca", widths=(1,)))
+        self.bind("b", member("cb", widths=(1,)))
+        for i in range(3):
+            self.bind(f"w{i}", member("cw", index=i, widths=(3, 1)))
+        waits = [view("a", prompt=100), view("b", prompt=95)] + [view(f"w{i}", prompt=110) for i in range(3)]
+        plan1 = self.plan(waits, slots=1)
+        self.assertEqual(plan1.visible, ("a",))
+        self.assertTrue(plan1.blocked_cohorts)
+        # Standby must exclude already-selected 'ca' and include both 'cw' and 'cb'.
+        standby_ids = [s.chain_id for s in self.planner.standby]
+        self.assertNotIn("ca", standby_ids)
+        self.assertEqual(standby_ids, ["cw", "cb"])
+
+        # A new arrival while slots == 0 must not wipe standby.
+        self.bind("c", member("cc", widths=(1,)))
+        self.plan(waits[1:] + [view("c", prompt=90)], [view("a", prompt=100)], slots=0, reuse_standby=False)
+        self.assertEqual([s.chain_id for s in self.planner.standby], ["cw", "cb"])
+
+        # Promoting 'cb' via standby refill removes it while retaining 'cw'.
+        calls_before = self.forecaster.calls
+        plan2 = self.plan(waits[1:], [], slots=1, reuse_standby=True, allow_fit=False)
+        self.assertEqual(plan2.visible, ("b",))
+        self.assertEqual(plan2.standby_refill, ("b",))
+        self.assertEqual(self.forecaster.calls, calls_before)
+        self.assertEqual([s.chain_id for s in self.planner.standby], ["cw"])
+
+    def test_busy_running_does_not_admit_zero_probability_best_effort_single(self):
+        class ZeroProbForecaster(MockForecaster):
+            def estimate(self, meta, stage, views, slack, token_seconds):
+                self.calls += 1
+                self.stats["estimate_calls"] += 1
+                return dict(probability=0.0, score=0.0, slack_seconds=slack,
+                            current_remaining_tokens=64, remaining_work=100.0,
+                            expected_credited_tokens=0.0, supported=True,
+                            critical_min_seconds=999.0)
+
+        self.planner = WorkflowPlanner(ZeroProbForecaster())
+        self.bind("infeas", member("inf_c", widths=(1,), deadline=100.0))
+        self.bind("busy", member("busy_c", widths=(1,), deadline=100.0))
+        busy_plan = self.plan([view("infeas")], [view("busy")], slots=1)
+        self.assertEqual(busy_plan.visible, ())
+        idle_plan = self.plan([view("infeas")], [], slots=1)
+        self.assertEqual(idle_plan.visible, ("infeas",))
+
+    def test_fast_track_decoupled_from_handoff_ttl_for_expanding_stage(self):
+        self.bind("a0", member("exp_chain", stage=0, widths=(1, 3, 1)))
+        self.bind("b0", member("other", stage=0, widths=(1,)))
+        first = self.plan([view("a0", prompt=60), view("b0", prompt=40)], slots=1)
+        self.planner.record_dispatch("a0", first.admitted_scores["a0"])
+        self.planner.finish("a0", succeeded=True, prompt=60, generated=10, now=NOW)
+        # Expanding stage 1 (width 3) arrives after the 120ms handoff TTL has expired.
+        for i in range(3):
+            self.planner.register(f"a1_{i}", member("exp_chain", stage=1, index=i, widths=(1, 3, 1)),
+                                  now=NOW + 0.5, wall_now=WALL + 0.5)
+        calls_before = self.forecaster.calls
+        waits = [view("b0", prompt=40)] + [view(f"a1_{i}", prompt=40) for i in range(3)]
+        after = self.plan(waits, slots=3, now=NOW + 0.5)
+        self.assertEqual(after.handoff_reserved, 0)
+        self.assertEqual(after.fast_track, ("a1_0", "a1_1", "a1_2"))
+        self.assertEqual(after.visible, ("a1_0", "a1_1", "a1_2"))
+        self.assertEqual(self.forecaster.calls, calls_before)
+
+    def test_displacement_continued_boost_partial_slots_and_zero_recompute_for_expired(self):
+        # 1) Stage-1 successor gets 2.0x boost and beats equal-score Stage-0 incumbent (1.5x).
+        self.bind("run_s0", member("r_c", stage=0, widths=(1, 1)))
+        self.bind("succ_s0", member("s_c", stage=0, widths=(1, 1)))
+        self.planner.finish("succ_s0", succeeded=True, prompt=100, generated=10, now=NOW + 1.0)
+        self.planner.register("succ_s1", member("s_c", stage=1, widths=(1, 1)),
+                              now=NOW + 1.1, wall_now=WALL + 1.1)
+        move = self.planner.propose_displacement(
+            [view("succ_s1", prompt=100)], [view("run_s0", prompt=100)],
+            native_blocks={"run_s0": 4}, free_blocks=100, block_size=16,
+            now=NOW + 1.1, token_seconds=0.05,
+        )
+        self.assertIsNotNone(move)
+        self.assertEqual(move.victims, ("run_s0",))
+        self.assertEqual(move.replacement, ("succ_s1",))
+
+        # 2) Partial free slots (slots=1): width-3 cohort only needs 2 expired victims (0 recompute).
+        p = WorkflowPlanner(self.forecaster)
+        p.register("r_e1", member("re1", widths=(1,), deadline=1.0), now=NOW, wall_now=WALL)
+        p.register("r_e2", member("re2", widths=(1,), deadline=1.0), now=NOW, wall_now=WALL)
+        p.register("r_good", member("rg", widths=(1,), deadline=100.0), now=NOW, wall_now=WALL)
+        for i in range(3):
+            p.register(f"w{i}", member("wide3", index=i, widths=(3, 1), deadline=100.0), now=NOW, wall_now=WALL)
+        move2 = p.propose_displacement(
+            [view(f"w{i}", prompt=80) for i in range(3)],
+            [view("r_e1", prompt=500), view("r_e2", prompt=500), view("r_good", prompt=500)],
+            native_blocks={"r_e1": 4, "r_e2": 4, "r_good": 4}, free_blocks=100,
+            block_size=16, now=NOW + 5.0, token_seconds=0.05, slots=1,
+            min_replacement_score=50.0,
+        )
+        self.assertIsNotNone(move2)
+        self.assertEqual(set(move2.victims), {"r_e1", "r_e2"})
+        self.assertEqual(set(move2.replacement), {"w0", "w1", "w2"})
+        self.assertAlmostEqual(move2.effective_score, 80.0)
 
 
 if __name__ == "__main__":
