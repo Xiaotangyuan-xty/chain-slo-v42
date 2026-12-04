@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from first_stage import observations, report_group
-from launch_pair import slot_steps
+from launch_pair import launch, slot_steps
 from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
@@ -38,6 +40,34 @@ class ReplayTest(unittest.TestCase):
 
     def stream(self, target=2):
         return Stream(dict(target=target, output_tokens=0, finish_reason=None))
+
+    def test_long_run_path_uses_short_private_ipc_and_cleans_up_on_launch_failure(self):
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / ("long-run-" * 12)
+            out.mkdir()
+            args = SimpleNamespace(
+                out=out, gpu=2, gpu_uuid="test", model="/model", slots=32, memory=0.72,
+                preemption=False, smoke=False, preemption_probe=False, wide_bank_ablation=False,
+                kv_cache_bytes=100, reference_programs=None,
+            )
+            short_paths = []
+
+            def stop_before_gpu(argv, *, env, **kwargs):
+                tmp = Path(env["TMPDIR"])
+                short_paths.append(tmp)
+                self.assertEqual(tmp, Path(env["VLLM_RPC_BASE_PATH"]))
+                self.assertEqual(tmp.parent, Path("/tmp"))
+                self.assertTrue(tmp.is_dir())
+                self.assertLessEqual(len(str(tmp).encode()) + 37, 107)
+                self.assertGreater(len(str(out / "cache/tmp").encode()) + 37, 107)
+                (tmp / "mock.sock").touch()
+                raise RuntimeError("stop before GPU")
+
+            with patch("launch_pair.idle"), patch("launch_pair.subprocess.Popen", side_effect=stop_before_gpu):
+                with self.assertRaisesRegex(RuntimeError, "stop before GPU"):
+                    launch(args, "ours1")
+            self.assertEqual(len(short_paths), 1)
+            self.assertFalse(short_paths[0].exists())
 
     def event(self, stream, **fields):
         stream.feed(b"data: " + json.dumps(fields).encode(), 1.0)

@@ -14,7 +14,11 @@ zero-probability cohort cannot use this priority to bypass admission;
 unknown FIT coverage is not treated as a zero. A viable two- or
 three-member cohort that waited at least 1 s can bank up to two free
 slots for up to 2 s, with a 2 s cooldown
-between reservations. It must still fit the short-horizon KV budget. Slot releases
+from the actual dispatch, cancellation, or expiry of the reservation.
+It must still fit the short-horizon KV budget. A reservation does not
+block a different cohort's beneficial replacement if that move preserves
+the banked slots. The FIT cooldown retries deferred eligible work,
+not unchanged steps with no slots to score. Slot releases
 can promote already-scored standby candidates without a full FIT pass. One
 logical admission may span several native chunks/steps; Cohort is not a
 promise of same-step execution.
@@ -89,6 +93,8 @@ For the existing frozen dataset, use `launch_pair.py`. Its native arm uses
 `ours1.v1_replay.ReplayScheduler` (stock scheduling plus the same output
 stopper as Ours1). The launcher pins the repository's frozen FIT bank so
 a shell-level `OURS1_FIT_PATH` cannot silently change the paired experiment.
+Each arm gets a private short directory under `/tmp` for vLLM IPC;
+long output paths do not extend Unix socket paths.
 The stopper strips the private target before admitting
 the request and never changes the model-runner sampling cap. Only when
 handling emitted tokens does it give V1 the exact output length. The client

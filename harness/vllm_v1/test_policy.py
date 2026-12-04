@@ -276,6 +276,14 @@ class PolicyTests(unittest.TestCase):
             self.bind(f"s{i+1}", member("follow", widths=(1, 2), stage=1, index=i))
         self.bind("live", member("live", widths=(1,)))
         waiting = [view("s1"), view("s2"), view("live")]
+        calls = self.planner.forecaster.calls
+        for _ in range(3):
+            skipped = self.plan(waiting, [view("running")], slots=2, now=NOW + 0.01, allow_fit=False)
+            self.assertFalse(skipped.fast_track)
+            self.assertFalse(skipped.handoff_reserved)
+        self.assertEqual(self.planner.forecaster.calls, calls + 1)
+        self.assertIsNone(self.planner.chains["follow"].handoff)
+        self.assertIsNone(self.planner.chains["follow"].admitted_score)
         p = self.plan(waiting, [view("running")], slots=2, now=NOW + 0.01)
         self.assertEqual(p.visible, ("live",))
         self.assertFalse(p.fast_track)
@@ -463,6 +471,37 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(move.replacement, ("urgent",))
         self.assertIn("late0", self.planner.bindings)
 
+    def test_wide_owner_gets_first_try_and_fallback_preserves_the_bank(self):
+        for i in range(3):
+            self.bind(f"w{i}", member("wide", widths=(3,), index=i))
+        for rid in ("r0", "r1", "urgent"):
+            self.bind(rid, member(rid, widths=(1,)))
+        running = [view("r0", prompt=40), view("r1", prompt=40)]
+        wide = [view(f"w{i}", prompt=20) for i in range(3)]
+        urgent = [view("urgent", prompt=300)]
+        opts = dict(native_blocks={"r0": 8, "r1": 8}, free_blocks=100, block_size=16,
+                    now=NOW + 2, token_seconds=0.05, slots=1, target_chain="wide", wide_reserved=1)
+        self.assertIsNone(self.planner.propose_displacement(wide, running, **opts))
+        move = self.planner.propose_displacement(urgent + wide, running, **opts)
+        self.assertEqual(move.replacement, ("urgent",))
+        self.assertEqual(len(move.victims), 1)  # Uses the new slot, not the banked one.
+        move = self.planner.propose_displacement(
+            urgent + [replace(r, prompt=200) for r in wide], running, **opts,
+        )
+        self.assertEqual(move.replacement, ("w0", "w1", "w2"))
+        self.assertEqual(len(move.victims), 2)
+
+    def test_equally_priced_victim_prefers_actual_kv_release(self):
+        for rid in ("a_small", "z_large"):
+            self.bind(rid, member(rid, widths=(1,), deadline=1))
+        self.bind("urgent", member("urgent", widths=(1,)))
+        move = self.planner.propose_displacement(
+            [view("urgent", prompt=112, cap=48)], [view("a_small"), view("z_large")],
+            native_blocks={"a_small": 2, "z_large": 9}, free_blocks=1, block_size=16,
+            now=NOW + 2, token_seconds=0.05,
+        )
+        self.assertEqual(move.victims, ("z_large",))
+
     def test_aged_wide_cohort_banks_slots_then_dispatches_whole(self):
         for i in range(3):
             self.bind(f"w{i}", member("wide", widths=(3, 1), index=i))
@@ -481,8 +520,25 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(p.wide_target, "wide")
         p = self.plan(waits, running, slots=3, now=NOW + 1.5, allow_fit=False)
         self.assertEqual(p.wide_admitted, ("w0", "w1", "w2"))
-        self.planner.record_dispatch("w0", p.admitted_scores["w0"])
+        self.planner.record_dispatch("w0", p.admitted_scores["w0"], now=NOW + 1.5)
         self.assertIsNone(self.planner._wide_hold)
+        self.assertAlmostEqual(self.planner._wide_retry_at, NOW + 3.5)
+
+    def test_early_wide_cancellation_starts_cooldown_now(self):
+        for cause in ("kv", "abort"):
+            with self.subTest(cause=cause):
+                self.planner = WorkflowPlanner(self.forecaster)
+                for i in range(3):
+                    self.bind(f"w{i}", member("wide", widths=(3,), index=i))
+                waits = [view(f"w{i}") for i in range(3)]
+                running = [view("plain")]
+                self.assertEqual(self.plan(waits, running, slots=1, now=NOW + 1.1).wide_reserved, 1)
+                if cause == "kv":
+                    self.plan(waits, running, slots=1, now=NOW + 1.2, free=1)
+                else:
+                    self.planner.finish("w0", succeeded=False, prompt=32, generated=0, now=NOW + 1.2)
+                self.assertIsNone(self.planner._wide_hold)
+                self.assertAlmostEqual(self.planner._wide_retry_at, NOW + 3.2)
 
     def test_wide_bank_expires_and_has_a_cooldown(self):
         for i in range(3):

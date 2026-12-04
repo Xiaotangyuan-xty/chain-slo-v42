@@ -163,6 +163,7 @@ class ChainScheduler(ReplayScheduler):
             slots=plan.remaining_slots, skip_waiting=plan.prefix_visible,
             handoff_by_chain=plan.handoff_by_chain, admissions=plan.admissions,
             target_chain=plan.wide_target, running_growth=growth, prefix_blocks=prefix_blocks,
+            wide_reserved=plan.wide_reserved,
         )
         if move is None:
             return
@@ -263,21 +264,18 @@ class ChainScheduler(ReplayScheduler):
                     and not self.workflow_planner.standby
                     and cooldown_ready
                 )
+                fit_retry = cooldown_ready and self._workflow_plan.fit_deferred
                 need_plan = (
                     signature != self._workflow_signature
                     or now >= self._workflow_plan.refresh_at
                     or kv_trigger
-                    or (has_unplanned_arrival and cooldown_ready)
-                    or standby_exhausted
+                    or fit_retry
                 )
                 if need_plan:
                     running_views = [self._workflow_view(r) for r in running]
                     # Native KV is already allocated for the running set. Charge
                     # only its upcoming growth against the unallocated pool.
-                    growth = sum(max(
-                        0, self.workflow_planner.lookahead_blocks(r, self.block_size)
-                        - len(self.kv_cache_manager.get_block_ids(r.request_id)[0]),
-                    ) for r in running_views)
+                    growth = sum(self._workflow_kv_usage(r)[1] for r in running_views)
                     fit_stats = self.workflow_planner.forecaster.stats
                     before = fit_stats["estimate_calls"]
                     empty_trigger = not running
@@ -286,6 +284,7 @@ class ChainScheduler(ReplayScheduler):
                         empty_trigger
                         or kv_trigger
                         or time_trigger
+                        or fit_retry
                         or (has_unplanned_arrival and cooldown_ready)
                         or standby_exhausted
                         or (not self.workflow_planner.standby and cooldown_ready)
@@ -351,9 +350,11 @@ class ChainScheduler(ReplayScheduler):
             and all(rid in decode and count == 1 for rid, count in output.num_scheduled_tokens.items())
         ):
             self._workflow_decode_dispatch = step_start
+        dispatch_at = time.monotonic() if output.scheduled_new_reqs else None
         for request in output.scheduled_new_reqs:
             rid = request.req_id
-            self.workflow_planner.record_dispatch(rid, self._workflow_plan.admitted_scores.get(rid))
+            self.workflow_planner.record_dispatch(rid, self._workflow_plan.admitted_scores.get(rid),
+                                                  now=dispatch_at)
         if self._workflow_slot_trace is not None and output.num_scheduled_tokens:
             held = self._workflow_plan.wide_reserved if planned_waiting else 0
             idle_slots = max(0, self.max_num_active_reqs - len(self.running) - self.num_waiting_for_streaming_input)

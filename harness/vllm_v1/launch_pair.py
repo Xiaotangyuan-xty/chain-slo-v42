@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from urllib.request import urlopen
 
@@ -118,6 +119,13 @@ def check_audits(out, pair):
 
 def launch(args, arm):
     idle(args)
+    # V1 appends a UUID to its Unix socket path. Put each arm's IPC in a
+    # private short directory; the artifact directory can be arbitrarily long.
+    with TemporaryDirectory(prefix="o1_", dir="/tmp") as ipc_dir:
+        launch_with_ipc(args, arm, ipc_dir)
+
+
+def launch_with_ipc(args, arm, ipc_dir):
     work = args.out / arm
     work.mkdir()
     programs = args.reference_programs if arm == "reference" else REPO / "programs"
@@ -126,12 +134,13 @@ def launch(args, arm):
                VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
                TOKENIZERS_PARALLELISM="false", PYTHONPATH=str(programs),
                OURS1_FIT_PATH=str(FIT),
+               TMPDIR=ipc_dir, VLLM_RPC_BASE_PATH=ipc_dir,
                OURS1_V1_WIDE_BANK="0" if arm == "wide_off" else "1",
                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
                OURS1_V1_PREEMPTION="1" if (args.preemption and arm != "native") else "0")
     for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
                       ("TRITON_CACHE_DIR", "triton"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
-                      ("HF_HOME", "hf"), ("TMPDIR", "tmp")):
+                      ("HF_HOME", "hf")):
         path = args.out / "cache" / leaf
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)

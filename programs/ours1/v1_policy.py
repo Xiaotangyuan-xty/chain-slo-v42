@@ -118,6 +118,7 @@ class Plan:
     remaining_slots: int = 0
     blocked_cohorts: bool = False
     fit_ran: bool = False
+    fit_deferred: bool = False
     standby_filtered: bool = False
     handoff_by_chain: dict[str, int] = field(default_factory=dict)
     admissions: tuple[Admission, ...] = ()
@@ -203,9 +204,14 @@ class WorkflowPlanner:
         self.bindings[request_id] = (member, chain)
         self.epoch += 1
 
-    def record_dispatch(self, request_id, score):
-        if self._wide_hold is not None and request_id in self._wide_hold[0].members:
+    def _end_wide_hold(self, now):
+        if self._wide_hold is not None:
             self._wide_hold = None
+            self._wide_retry_at = min(self._wide_retry_at, now + self.wide_hold_seconds)
+
+    def record_dispatch(self, request_id, score, *, now=None):
+        if self._wide_hold is not None and request_id in self._wide_hold[0].members:
+            self._end_wide_hold(time.monotonic() if now is None else now)
             self.epoch += 1
         entry = self.bindings.get(request_id)
         if entry is not None:
@@ -233,6 +239,8 @@ class WorkflowPlanner:
         last = len(member.widths) - 1
         complete = len(chain.observed.get(last, ())) == member.widths[last]
         stamp = time.monotonic() if now is None else now
+        if self._wide_hold is not None and request_id in self._wide_hold[0].members:
+            self._end_wide_hold(stamp)
         if chain.deadline <= stamp:
             chain.handoff = None
             chain.admitted_score = None
@@ -308,7 +316,7 @@ class WorkflowPlanner:
     def propose_displacement(self, waiting, running, *, native_blocks, free_blocks,
                              block_size, now, token_seconds, slots=0, maximum=3,
                              skip_waiting=(), handoff_by_chain=None, admissions=(), target_chain=None,
-                             running_growth=None, prefix_blocks=0):
+                             running_growth=None, prefix_blocks=0, wide_reserved=0):
         """Use the physical free pool; charge forecasts only for the surviving working set."""
         if not waiting or not running:
             return None
@@ -325,9 +333,7 @@ class WorkflowPlanner:
             entry = self.bindings.get(r.request_id)
             if entry is not None:
                 member, chain = entry
-                if not chain.failed and chain.deadline > now and (
-                    target_chain is None or member.chain_id == target_chain
-                ):
+                if not chain.failed and chain.deadline > now:
                     pending[member.chain_id].append(r)
         if not pending:
             return None
@@ -360,12 +366,16 @@ class WorkflowPlanner:
             victims.append((floor, recompute, cid, requests, returned))
         if not victims:
             return None
-        victims.sort(key=lambda row: row[:3])
+        victims.sort(key=lambda row: (row[0], row[1], -row[4], row[2]))
         ranked_admissions = sorted(enumerate(admissions), key=lambda row: -row[1].priority)
 
         best = None
         best_key = (0.0, 0, 0)
-        for cid, siblings in pending.items():
+        candidates = ([target_chain] if target_chain in pending else []) + [
+            cid for cid in pending if cid != target_chain
+        ]
+        for cid in candidates:
+            siblings = pending[cid]
             if cid in active:
                 continue
             member, chain = self.bindings[siblings[0].request_id]
@@ -373,7 +383,10 @@ class WorkflowPlanner:
                 len(siblings) + len(chain.observed.get(member.stage, ())) != member.widths[member.stage]):
                 continue
             needed = sum(self.lookahead_blocks(r, block_size) for r in siblings)
-            candidate_slots = slots + handoff_by_chain.get(cid, 0)
+            # Try the owner first. Fallback cohorts can use capacity reclaimed
+            # from victims, but cannot spend the slots already banked for it.
+            candidate_slots = (slots if cid == target_chain else max(0, slots - wide_reserved))
+            candidate_slots += handoff_by_chain.get(cid, 0)
             need_slots = max(0, len(siblings) - candidate_slots)
             if need_slots > maximum:
                 continue
@@ -417,6 +430,8 @@ class WorkflowPlanner:
                                                            if i in keep for rid in row.members),
                                             dropped=tuple(rid for i, row in enumerate(admissions)
                                                           if i not in keep for rid in row.members))
+            if cid == target_chain and best is not None:
+                return best
         return best
 
     @staticmethod
@@ -439,7 +454,7 @@ class WorkflowPlanner:
             if (now < until and candidate is not None and candidate[4] <= free_blocks
                 and self._cached_fits(previous, candidate, now, token_seconds)):
                 return previous, until
-            self._wide_hold = None
+            self._end_wide_hold(now)
         if not running or not slots or self.wide_hold_seconds <= 0:
             return None, math.inf
         wakeup = math.inf
@@ -517,7 +532,7 @@ class WorkflowPlanner:
 
         if not waiting_by_chain:
             self.standby = ()
-            self._wide_hold = None
+            self._end_wide_hold(now)
             self._wide_candidates = ()
             if not handoffs and not has_live_running:
                 # True drain: no unexpired workflow anywhere in the system.
@@ -591,6 +606,8 @@ class WorkflowPlanner:
             if len(siblings) <= usable_slots and need <= free_blocks:
                 if not viable_now(cid, member, chain, siblings, is_ready=True):
                     held.pop(cid, None)
+                    chain.handoff = None
+                    chain.admitted_score = None
                     continue
                 ids = [r.request_id for r in siblings]
                 visible.extend(ids)
@@ -673,6 +690,7 @@ class WorkflowPlanner:
                 ready = [r for r in ready if r[0] not in promoted]
 
         fit_ran = False
+        fit_deferred = bool(ready and slots and not allow_fit)
         wide_reserved = 0
         wide_target = None
         standby_filtered = False
@@ -680,7 +698,7 @@ class WorkflowPlanner:
             if ready:
                 blocked_cohorts = True
         else:
-            fit_ran = True
+            fit_ran = bool(ready)
             all_goals = []
             fit_goals = []
             blocked_goals = []
@@ -811,7 +829,7 @@ class WorkflowPlanner:
             tuple(refill), prefix_visible=prefix_visible,
             remaining_slots=pre_ready_slots,
             blocked_cohorts=blocked_cohorts,
-            fit_ran=fit_ran, standby_filtered=standby_filtered,
+            fit_ran=fit_ran, fit_deferred=fit_deferred, standby_filtered=standby_filtered,
             handoff_by_chain=held, admissions=tuple(admissions), wide_reserved=wide_reserved,
             wide_target=wide_target, wide_admitted=wide_admitted,
         )

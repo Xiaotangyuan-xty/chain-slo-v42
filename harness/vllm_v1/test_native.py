@@ -339,6 +339,55 @@ class NativeTests(unittest.TestCase):
         self.assertFalse(step.preempted_req_ids)
         self.assertEqual(set(step.num_scheduled_tokens), {"old", "strong", "weak"})
 
+    def test_wide_hold_does_not_replan_in_unchanged_decode_ticks_after_cooldown(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from test_policy import MockForecaster
+
+        s = self.scheduler
+        s.max_num_active_reqs = s.max_num_running_reqs = 3
+        s._workflow_allow_preemption = False
+        s.workflow_planner.forecaster = MockForecaster()
+        s.workflow_planner.wide_hold_seconds = 30
+        for i in range(2):
+            s.add_request(self._ranked_request(f"run{i}", f"run{i}"))
+        self.finish_step(s.schedule())
+        s.current_step += s._workflow_plan_cooldown
+        for i in range(3):
+            s.add_request(self._ranked_request(f"w{i}", "wide", width=3, member=i))
+        s.workflow_planner.chains["wide"].stage_arrived_at -= 2
+        self.finish_step(s.schedule())
+        self.assertEqual(s._workflow_plan.wide_target, "wide")
+        s.add_request(self._ranked_request("new", "new"))
+        self.finish_step(s.schedule())
+        s.current_step += s._workflow_plan_cooldown
+        with patch.object(s.workflow_planner, "plan", wraps=s.workflow_planner.plan) as plan:
+            for _ in range(3):
+                self.finish_step(s.schedule())
+            plan.assert_not_called()
+            s._workflow_plan = replace(s._workflow_plan, refresh_at=0)
+            self.finish_step(s.schedule())
+            self.assertEqual(plan.call_count, 1)
+
+    def test_late_only_waiting_does_not_replan_every_tick_with_live_running(self):
+        from unittest.mock import patch
+        from test_policy import MockForecaster
+
+        s = self.scheduler
+        s._workflow_allow_preemption = False
+        s.workflow_planner.forecaster = MockForecaster()
+        s.add_request(self._ranked_request("run", "run"))
+        self.finish_step(s.schedule())
+        s.add_request(self._ranked_request("late", "late"))
+        s.workflow_planner.chains["late"].deadline = time.monotonic() - 1
+        s.current_step += s._workflow_plan_cooldown
+        with patch.object(s.workflow_planner, "plan", wraps=s.workflow_planner.plan) as plan:
+            for _ in range(4):
+                step = s.schedule()
+                self.assertEqual(set(step.num_scheduled_tokens), {"run"})
+                self.finish_step(step)
+            self.assertEqual(plan.call_count, 1)
+
     def test_wide_bank_accumulates_native_slots_without_preemption(self):
         from io import StringIO
         from test_policy import MockForecaster
@@ -370,6 +419,31 @@ class NativeTests(unittest.TestCase):
         self.assertFalse(step.preempted_req_ids)
         trace = [row.split()[1:] for row in s._workflow_slot_trace.getvalue().splitlines()]
         self.assertEqual(trace, [["1", "1"], ["2", "2"], ["0", "0"]])
+
+    def test_vllm_zmq_rejects_long_linux_ipc_path_and_binds_short_one(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import zmq
+        from vllm.utils.network_utils import get_open_zmq_ipc_path
+
+        with TemporaryDirectory(prefix="o1_", dir="/tmp") as short:
+            long = Path(short) / ("long-" * 20)
+            long.mkdir()
+            ctx = zmq.Context()
+            self.addCleanup(ctx.term)
+            sock = ctx.socket(zmq.REP)
+            self.addCleanup(sock.close)
+            with patch.dict(os.environ, {"VLLM_RPC_BASE_PATH": str(long)}):
+                addr = get_open_zmq_ipc_path()
+                self.assertGreater(len(addr.removeprefix("ipc://").encode()), 107)
+                with self.assertRaises(zmq.ZMQError):
+                    sock.bind(addr)
+            with patch.dict(os.environ, {"VLLM_RPC_BASE_PATH": short}):
+                addr = get_open_zmq_ipc_path()
+                self.assertLessEqual(len(addr.removeprefix("ipc://").encode()), 107)
+                sock.bind(addr)
+                sock.close()
 
 
 if __name__ == "__main__":
