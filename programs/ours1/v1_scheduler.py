@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import replace
+import hashlib
 import json
 import logging
 import os
@@ -20,6 +21,8 @@ from .v1_replay import ReplayScheduler
 
 logger = logging.getLogger(__name__)
 DEFAULT_FIT = Path(__file__).resolve().parents[2] / "assets" / "OURS1_FIT_MODEL.json"
+DEFAULT_ZOMBIE_ONLY = True
+DEFAULT_FULL_BATCH_FAST = True
 
 
 class ChainScheduler(ReplayScheduler):
@@ -51,18 +54,38 @@ class ChainScheduler(ReplayScheduler):
             raise ValueError("Ours1 V1 supports text-only, single-group dense KV without "
                              "prefix caching, speculative decoding, transfer or LoRA")
         super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
-        fit = StageForecaster.load(Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)))
+        self._workflow_ablation = os.environ.get("OURS1_V1_ABLATION", "full")
+        fit = StageForecaster.load(
+            Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)),
+            include_future_work=self._workflow_ablation != "no_future_work",
+            include_future_critical=self._workflow_ablation != "no_future_critical",
+        )
         if not fit.records:
             raise ValueError("Ours1 V1 requires a nonempty frozen FIT bank")
         wide_bank = os.environ.get("OURS1_V1_WIDE_BANK", "0")
         if wide_bank not in ("0", "1"):
             raise ValueError("OURS1_V1_WIDE_BANK must be 0 or 1")
-        self.workflow_planner = WorkflowPlanner(fit, wide_hold_seconds=2.0 if wide_bank == "1" else 0.0)
+        if self._workflow_ablation != "full" and wide_bank == "1":
+            raise ValueError("The single-component sweep requires wide banking disabled")
+        tuning = os.environ.get("OURS1_V1_TUNING")
+        if tuning not in (None, "baseline", "zombie", "fast", "zombie_fast"):
+            raise ValueError(f"Invalid Ours1 tuning: {tuning!r}")
+        zombie_only = DEFAULT_ZOMBIE_ONLY if tuning is None else tuning in ("zombie", "zombie_fast")
+        self._workflow_full_batch_fast = (
+            DEFAULT_FULL_BATCH_FAST if tuning is None else tuning in ("fast", "zombie_fast")
+        )
+        self.workflow_planner = WorkflowPlanner(
+            fit, wide_hold_seconds=2.0 if wide_bank == "1" else 0.0, ablation=self._workflow_ablation,
+            zombie_only=zombie_only,
+        )
         self._workflow_plan = Plan(())
         self._workflow_signature = None
         self._workflow_native_free = 0
-        self._workflow_allow_preemption = os.environ.get("OURS1_V1_PREEMPTION", "0") == "1"
-        self._workflow_plan_cooldown = 15
+        self._workflow_allow_preemption = (
+            os.environ.get("OURS1_V1_PREEMPTION", "0") == "1"
+            and self._workflow_ablation != "no_preemption"
+        )
+        self._workflow_plan_cooldown = 0 if self._workflow_ablation == "no_plan_cooldown" else 15
         self._workflow_last_plan_step = -15
         self._workflow_last_planned_waiting = None
         self._workflow_standby_filtered = False
@@ -77,8 +100,27 @@ class ChainScheduler(ReplayScheduler):
         slot_path = os.environ.get("OURS1_V1_SLOT_TRACE")
         self._workflow_slot_trace = Path(slot_path).open("x", buffering=1, encoding="utf-8") if slot_path else None
         self._workflow_audit_dispatched = set()
+        tuning_trace = os.environ.get("OURS1_V1_TUNING_TRACE")
+        self._workflow_tuning_trace = Path(tuning_trace).open("x", buffering=1) if tuning_trace else None
+        self._workflow_proactive_reasons = {}
+        self._workflow_full_ineligible = None
         logger.info("Ours1 V1 scheduler: %d frozen FIT records, sha256=%s",
                     fit.active_fit_record_count, fit.fit_sha256)
+        receipt = os.environ.get("OURS1_V1_CONFIG_RECEIPT")
+        if receipt is not None:
+            # This is an engine-side handshake, independent of log filtering.
+            with Path(receipt).open("x", encoding="utf-8") as stream:
+                config = dict(
+                    schema=1, pid=os.getpid(), ablation=self.workflow_planner.ablation,
+                    wide_bank=self.workflow_planner.wide_hold_seconds > 0,
+                    proactive_preemption=self._workflow_allow_preemption,
+                    fit_sha256=fit.fit_sha256,
+                    scheduler_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                )
+                if tuning is not None:
+                    config.update(tuning=tuning, zombie_only=self.workflow_planner.zombie_only,
+                                  full_batch_fast=self._workflow_full_batch_fast)
+                json.dump(config, stream, sort_keys=True)
         self._audit("init", fit_sha256=fit.fit_sha256, fit_records=fit.active_fit_record_count)
 
     def _audit(self, event, **fields):
@@ -88,6 +130,8 @@ class ChainScheduler(ReplayScheduler):
                 stream.write("\n")
 
     def _workflow_token_seconds(self):
+        if self._workflow_ablation == "fixed_decode":
+            return 0.05
         steps = self._workflow_decode_steps
         if len(steps) >= 8:
             recent_med = statistics.median(list(steps)[-32:])
@@ -142,6 +186,20 @@ class ChainScheduler(ReplayScheduler):
         lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
         return reclaimable, max(0, lookahead - len(unique))
 
+    def _preempt_request(self, request, timestamp, drop_stale_output=False):
+        trace = self._workflow_tuning_trace
+        if trace is not None:
+            rid = request.request_id
+            binding = self.workflow_planner.bindings.get(rid)
+            member = binding[0] if binding is not None else None
+            reason = self._workflow_proactive_reasons.get(rid)
+            print(json.dumps(dict(event="preempt", time=timestamp, id=rid,
+                                  path="proactive" if reason else "native", reason=reason,
+                                  chain=member.chain_id if member else None,
+                                  stage=member.stage if member else None,
+                                  generated=request.num_output_tokens)), file=trace)
+        return super()._preempt_request(request, timestamp, drop_stale_output)
+
     def _workflow_displace(self, waiting, running, native_free, now, token_seconds):
         """Use V1's native preemption path, with no same-step victim resume."""
         self._workflow_last_displacement = self.current_step
@@ -185,8 +243,13 @@ class ChainScheduler(ReplayScheduler):
             self._audit("replacement_kv_rejected", phase="before", free=expected_free, needed=needed)
             return
         self.running = [r for r in self.running if r.request_id not in victims_set]
-        for r in victims:
-            self._preempt_request(r, now)
+        if self._workflow_tuning_trace is not None:
+            self._workflow_proactive_reasons = dict(zip(move.victims, move.victim_reasons))
+        try:
+            for r in victims:
+                self._preempt_request(r, now)
+        finally:
+            self._workflow_proactive_reasons.clear()
         self._workflow_signature = None
         actual_free = pool.get_num_free_blocks()
         if actual_free < needed:
@@ -213,6 +276,41 @@ class ChainScheduler(ReplayScheduler):
                     effective_score=move.effective_score, victim_floor=move.victim_floor,
                     actual_free_blocks=actual_free, required_blocks=needed)
 
+    def _schedule_hidden_waiting(self, throttle_prefills):
+        """In synchronous FCFS hide pending work without copying the backlog."""
+        saved = self.waiting
+        self.waiting = type(saved)()
+        try:
+            return super().schedule(throttle_prefills)
+        finally:
+            inserted, self.waiting = self.waiting, saved
+            # appendleft reverses iteration; preserve native reinsert order.
+            self.waiting.prepend_requests(reversed(inserted))
+
+    def _schedule_visible_waiting(self, waiting, waiting_ids, throttle_prefills):
+        if self._workflow_plan.visible == waiting_ids:
+            return super().schedule(throttle_prefills)
+        by_id = {r.request_id: r for r in waiting}
+        visible = self._workflow_plan.visible
+        hidden = set(waiting_ids) - set(visible)
+        self.waiting.clear()
+        self.waiting.extend(by_id[rid] for rid in visible)
+        try:
+            return super().schedule(throttle_prefills)
+        finally:
+            # Preserve native reinserts (e.g. preemptions) and restore
+            # only requests still in the ordinary WAITING queue.
+            remaining = {r.request_id for r in self.waiting}
+            inserted = [r for r in self.waiting if r.request_id not in by_id]
+            self.waiting.clear()
+            self.waiting.extend(inserted)
+            self.waiting.extend(
+                r for r in waiting if r.request_id in remaining or (
+                    r.request_id in hidden
+                    and self.requests.get(r.request_id) is r and not r.is_finished()
+                )
+            )
+
     def schedule(self, throttle_prefills=False):
         step_start = time.monotonic()
         self._workflow_decode_dispatch = None
@@ -222,22 +320,49 @@ class ChainScheduler(ReplayScheduler):
             if r.num_computed_tokens >= r.num_prompt_tokens
         }
         planned_waiting = bool(self.workflow_planner.bindings and self.waiting)
+        slots = max(0, self.max_num_active_reqs - len(running) - self.num_waiting_for_streaming_input)
+        can_displace = (
+            self._workflow_allow_preemption
+            and not throttle_prefills
+            and self.pause_state == PauseState.UNPAUSED
+            and self.current_step - self._workflow_last_displacement >= 15
+        )
+        fast_step = False
         if not planned_waiting:
             output = super().schedule(throttle_prefills)
+        elif slots == 0 and self._workflow_full_batch_fast:
+            self._workflow_plan = Plan(())
+            if can_displace:
+                marker = (self.workflow_planner.epoch, len(self.waiting),
+                          tuple(r.request_id for r in running))
+                if marker != self._workflow_full_ineligible:
+                    if self.workflow_planner.has_ready_workflow(self.waiting, running, step_start):
+                        self._workflow_full_ineligible = None
+                        self._workflow_displace(
+                            self.waiting, running, self.kv_cache_manager.block_pool.get_num_free_blocks(),
+                            step_start, self._workflow_token_seconds(),
+                        )
+                    else:
+                        # Without admission/retirement a previously incomplete
+                        # cohort can't become complete just by time advancing.
+                        self._workflow_full_ineligible = marker
+            if not self._workflow_plan.visible:
+                output = self._schedule_hidden_waiting(throttle_prefills)
+                fast_step = True
+            else:
+                waiting = tuple(self.waiting)
+                output = self._schedule_visible_waiting(
+                    waiting, tuple(r.request_id for r in waiting), throttle_prefills,
+                )
+            if output.preempted_req_ids or output.scheduled_new_reqs:
+                self._workflow_full_ineligible = None
         else:
+            self._workflow_full_ineligible = None
             waiting = tuple(self.waiting)
             waiting_ids = tuple(r.request_id for r in waiting)
-            slots = max(0, self.max_num_active_reqs - len(running)
-                        - self.num_waiting_for_streaming_input)
             now = step_start
             native_free = self.kv_cache_manager.block_pool.get_num_free_blocks()
             seconds = self._workflow_token_seconds()
-            can_displace = (
-                self._workflow_allow_preemption
-                and not throttle_prefills
-                and self.pause_state == PauseState.UNPAUSED
-                and self.current_step - self._workflow_last_displacement >= self._workflow_plan_cooldown
-            )
             if slots == 0:
                 # Preserve standby across full-batch arrivals and avoid scanning
                 # the entire waiting queue on every step when no slot is free.
@@ -321,29 +446,13 @@ class ChainScheduler(ReplayScheduler):
                     self._workflow_displace(waiting, running, native_free, now, seconds)
                     waiting = tuple(self.waiting)
                     waiting_ids = tuple(r.request_id for r in waiting)
-            if self._workflow_plan.visible == waiting_ids:
-                output = super().schedule(throttle_prefills)
-            else:
-                by_id = {r.request_id: r for r in waiting}
-                visible = self._workflow_plan.visible
-                hidden = set(waiting_ids) - set(visible)
-                self.waiting.clear()
-                self.waiting.extend(by_id[rid] for rid in visible)
-                try:
-                    output = super().schedule(throttle_prefills)
-                finally:
-                    # Preserve native reinserts (e.g. preemptions) and restore
-                    # only requests still in the ordinary WAITING queue.
-                    remaining = {r.request_id for r in self.waiting}
-                    inserted = [r for r in self.waiting if r.request_id not in by_id]
-                    self.waiting.clear()
-                    self.waiting.extend(inserted)
-                    self.waiting.extend(
-                        r for r in waiting if r.request_id in remaining or (
-                            r.request_id in hidden
-                            and self.requests.get(r.request_id) is r and not r.is_finished()
-                        )
-                    )
+            output = self._schedule_visible_waiting(waiting, waiting_ids, throttle_prefills)
+        trace = self._workflow_tuning_trace
+        if trace is not None and self.current_step % 32 == 0:
+            print(json.dumps(dict(event="schedule", time=step_start,
+                                  cpu_ms=(time.monotonic() - step_start) * 1000,
+                                  waiting=len(self.waiting), full=slots == 0, fast=fast_step)),
+                  file=trace)
         min_decode_batch = min(4, self.max_num_active_reqs)
         if (
             len(output.num_scheduled_tokens) >= min_decode_batch

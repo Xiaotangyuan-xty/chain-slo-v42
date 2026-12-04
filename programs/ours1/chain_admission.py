@@ -30,8 +30,9 @@ def _row(goal, chosen, need, admit_tier='rejected'):
 def select(goals, capacity, max_seqs, block_size=16, *,
            incumbent_chains=None, incumbent_factor=1.0,
            continued_chains=None, continued_incumbent_factor=None,
-           protected_requests=None, use_kv_budget=True, use_cohort=True):
-    charges = {member['request']: blocks(member, block_size)
+           protected_requests=None, use_kv_budget=True, use_cohort=True,
+           reservation_horizon=50, allow_first_member_overbudget=True):
+    charges = {member['request']: blocks(member, block_size, horizon=reservation_horizon)
                for goal in goals for member in goal['members']}
 
     def fits_kv(delta):
@@ -98,7 +99,8 @@ def select(goals, capacity, max_seqs, block_size=16, *,
             for member in pending:
                 charge = charges[member['request']]
                 cur_sel = len(selected) + len(added)
-                if ((not selected and not added) or fits_kv(charge)) and cur_sel < max_seqs:
+                first = allow_first_member_overbudget and not selected and not added
+                if (first or fits_kv(charge)) and cur_sel < max_seqs:
                     added.append(member)
                     used += charge
         chosen += added
@@ -166,7 +168,7 @@ def select(goals, capacity, max_seqs, block_size=16, *,
             else:
                 for member in members:
                     charge = charges[member['request']]
-                    if ((not added or fits_kv(charge)) and
+                    if (((allow_first_member_overbudget and not added) or fits_kv(charge)) and
                             len(added) < max_seqs):
                         added.append(member)
                         used += charge

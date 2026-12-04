@@ -66,6 +66,65 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.plan(waits).visible, ("a", "b"))
         self.assertEqual(self.plan([view("b")], [view("a")], slots=1).visible, ("b",))
 
+    def test_ablate_cohort_packing_without_bypassing_submission_or_logical_kv(self):
+        self.planner = WorkflowPlanner(self.forecaster, ablation="no_cohort_packing")
+        self.bind("a", member("c", widths=(2,)))
+        running = [view("plain")]
+        self.assertFalse(self.plan([view("a")], running, slots=1).visible)
+        self.bind("b", member("c", index=1, widths=(2,)))
+        waits = [view("a"), view("b")]
+        self.assertFalse(self.plan(waits, running, slots=1, free=4).visible)
+        plan = self.plan(waits, running, slots=1, free=5)
+        self.assertEqual(plan.visible, ("a",))
+        self.assertEqual(plan.admissions[0].blocks, 5)
+        self.assertEqual(self.plan([view("b")], [view("a")], slots=1).visible, ("b",))
+
+    def test_ablate_kv_lookahead_consistently_in_policy_and_selector(self):
+        self.planner = WorkflowPlanner(self.forecaster, ablation="no_kv_lookahead")
+        self.bind("a", member("a", widths=(1,)))
+        self.bind("b", member("b", widths=(1,)))
+        waits = [view("a"), view("b")]
+        plan = self.plan(waits, [view("plain")], slots=2, free=6)
+        self.assertEqual(plan.visible, ("a", "b"))
+        self.assertEqual([r.blocks for r in plan.admissions], [3, 3])
+
+    def test_ablate_handoff_and_fast_track_independently(self):
+        for mode in ("no_handoff", "no_fast_track"):
+            with self.subTest(mode=mode):
+                self.planner = WorkflowPlanner(self.forecaster, ablation=mode)
+                self.bind("a", member("c", widths=(1, 1)))
+                self.bind("idle", member("other", widths=(1,)))
+                self.planner.record_dispatch("a", 40.0)
+                self.planner.finish("a", succeeded=True, prompt=32, generated=8, now=NOW)
+                before = self.plan([view("idle")], slots=1, now=NOW + 0.01)
+                self.assertEqual(before.handoff_reserved, int(mode == "no_fast_track"))
+                self.bind("b", member("c", widths=(1, 1), stage=1))
+                after = self.plan([view("b")], slots=1, now=NOW + 0.02)
+                self.assertEqual(after.visible, ("b",))
+                self.assertEqual(after.fast_track, ("b",) if mode == "no_handoff" else ())
+
+    def test_ablate_standby_cache_and_floor_independently(self):
+        for mode in ("full", "no_standby_floor", "no_standby_refill"):
+            with self.subTest(mode=mode):
+                self.planner = WorkflowPlanner(self.forecaster, ablation=mode)
+                for rid in ("a", "b", "c"):
+                    self.bind(rid, member(rid, widths=(1,)))
+                waits = [view("a", prompt=100), view("b", prompt=90), view("c", prompt=40)]
+                plan = self.plan(waits, [view("plain")], slots=1)
+                self.assertEqual(plan.visible, ("a",))
+                self.assertEqual(plan.standby_filtered, mode == "full")
+                self.assertEqual([row.chain_id for row in self.planner.standby], {
+                    "full": ["b"], "no_standby_floor": ["b", "c"], "no_standby_refill": [],
+                }[mode])
+
+    def test_unit_reward_preserves_probability_and_changes_ranking(self):
+        self.planner = WorkflowPlanner(self.forecaster, ablation="unit_reward")
+        self.bind("a", member("a", widths=(1,), deadline=100))
+        self.bind("b", member("b", widths=(1,), deadline=120))
+        plan = self.plan([view("a"), view("b", prompt=100)], [view("plain")], slots=1)
+        self.assertEqual(plan.visible, ("a",))  # Equal probability/work: use earlier deadline.
+        self.assertEqual(plan.admitted_scores, {"a": 0.01})
+
     def test_observe_only_native_completion_and_keep_barrier(self):
         self.bind("a", member("c"))
         with self.assertRaisesRegex(ValueError, "previous stage"):
@@ -183,6 +242,30 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(set(move.victims), {"r1", "r2"})
         self.assertEqual(set(move.replacement), {"a", "b"})
         self.assertGreater(move.effective_score, move.victim_floor)
+
+    def test_zombie_only_protects_live_and_unknown_and_accepts_explicit_zero_fit(self):
+        self.planner = WorkflowPlanner(self.forecaster, zombie_only=True)
+        for rid, deadline in (("run", 100), ("wait", 120)):
+            self.bind(rid, member(rid, widths=(1,), deadline=deadline))
+        running = [view("run", prompt=32, generated=20)]
+        waiting = [view("wait", prompt=256)]
+        args = dict(native_blocks={"run": 5}, free_blocks=40, block_size=16,
+                    now=NOW, token_seconds=0.05)
+        propose = lambda: self.planner.propose_displacement(waiting, running, **args)
+        self.assertIsNone(propose())
+        fit = self.forecaster.estimate
+        victim = {"probability": 0, "critical_min_seconds": 150, "supported": False}
+        self.forecaster.estimate = lambda meta, stage, views, slack, sec: (
+            dict(fit(meta, stage, views, slack, sec), **victim)
+            if views[0]["request"] == "run" else fit(meta, stage, views, slack, sec)
+        )
+        self.assertIsNone(propose())
+        victim.update(supported=True, score=0)
+        self.assertEqual(propose().victim_reasons, ("forecast_zero",))
+        victim["critical_min_seconds"] = 98
+        self.assertIsNone(propose())
+        self.planner.chains["run"].deadline = NOW - 1
+        self.assertEqual(propose().victim_reasons, ("expired_or_failed",))
 
     def test_expired_chain_successor_stays_late_and_never_breaks_displacement(self):
         # Even with zero grace period, an already-expired successor must remain

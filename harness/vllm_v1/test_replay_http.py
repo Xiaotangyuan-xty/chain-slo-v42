@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from first_stage import observations, report_group
-from launch_pair import launch, slot_steps, wide_bank_enabled
+from launch_pair import CONFIG_RECEIPT, launch, slot_steps, verify_engine_config, wide_bank_enabled
 from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
@@ -37,6 +37,28 @@ class ReplayTest(unittest.TestCase):
                 model_steps=3, bank_model_steps=2, reserved_slot_steps=3,
                 empty_slot_steps=4, reserved_and_empty_slot_steps=1,
             ))
+
+    def test_engine_config_rejects_missing_wrong_mode_and_foreign_process(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            config = dict(ablation="no_preemption", proactive_preemption=False, wide_bank=False,
+                          program_sha256={"v1_scheduler.py": "scheduler"})
+            path = work / CONFIG_RECEIPT
+            with self.assertRaisesRegex(ValueError, "missing engine"):
+                verify_engine_config(work, config, "fit")
+            event = dict(schema=1, pid=123, ablation="full", proactive_preemption=False, wide_bank=False,
+                         fit_sha256="fit", scheduler_sha256="scheduler")
+            dump(path, event)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                verify_engine_config(work, config, "fit")
+            event["ablation"] = "no_preemption"
+            dump(path, event)
+            with patch("launch_pair.os.getpgid", return_value=999):
+                with self.assertRaisesRegex(ValueError, "not from this server"):
+                    verify_engine_config(work, config, "fit", server_pid=456)
+            with patch("launch_pair.os.getpgid", return_value=456):
+                self.assertEqual(verify_engine_config(work, config, "fit", server_pid=456),
+                                 dict(effective=event, sha256=sha(path.read_bytes())))
 
     def stream(self, target=2):
         return Stream(dict(target=target, output_tokens=0, finish_reason=None))

@@ -256,6 +256,66 @@ python harness/vllm_v1/replay_http.py compare \
   /path/to/pair/native/http /path/to/pair/ours1/http
 ```
 
+## Single-component GPU2 sweep
+
+`run_ablation_sweep.py` waits for the three main-rate audits, then replays
+the same frozen 0.6 arrivals/s workload on GPU2 with 32 slots, fixed KV,
+and a fresh 1800-second window per arm. There is one full control and 13
+one-at-a-time variants; all arms leave wide banking off. Configuration,
+frozen workload, FIT, and code hashes are recorded before launch. The
+full control is also paired with the original 0.6 run to expose run-to-run
+variation and check that the ablation harness preserves the inputs.
+Each arm must emit an independent `ENGINE_CONFIG.json` from the engine
+before the workload client starts; the launcher verifies the effective
+mode, switches, FIT and scheduler hashes, and server process group.
+`--ablation-startup-check` tests this handshake on GPU without replaying
+the workload. Regular timed arms also check that the receipt is unchanged
+after replay.
+
+- Forecast: remove future critical path, remove future work, replace credited
+  tokens with unit timely reward in ranking, or use a fixed 50 ms decode step.
+- Admission: use member-wise packing in normal FIT admission (retain the
+  complete-submission barrier and native capacity checks), shorten the KV
+  reservation to one token, or remove the successor score multiplier.
+- Continuity and replanning: remove fast-track, remove handoff reservation,
+  remove standby refill, remove the standby score floor, remove the FIT
+  cooldown, or disable proactive displacement.
+
+Each variant is compared with the same full control. The pairing audits
+shared request/prompt receipts and reports overall credit/s and timely rate,
+per-topology metrics, and time to the last first-stage sibling's first
+token for the wide shapes. Re-running the controller with identical inputs
+reuses completed receipts and never overwrites an incomplete attempt.
+
+### High-load tuning
+
+`run_load_tuning.py` reuses the frozen 0.8 workload, vLLM 0.34.0, GPU2,
+32 slots, and native KV capacity. It measures a fresh instrumented
+baseline, then restricts proactive displacement to expired, failed,
+or FIT-supported zero-probability cohorts. It tests the saturated
+waiting-queue fast path on whichever policy wins that first pair.
+Native KV preemption is unchanged. The fast path does not park or cancel
+expired requests. Each trial is kept only if credit/s increases and the
+number of timely chains does not decrease. `DECISIONS.json` records the
+sequential choices; paired receipts also retain wide-root latency and
+CPU scheduling and preemption telemetry for diagnosis.
+
+The 0.8 replay on December 4, 2026 retained both changes. These are
+single-run results, not a run-to-run confidence estimate:
+
+| Arm | Timely / 1,440 | Credit/s | Full-batch CPU p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Instrumented legacy baseline | 570 | 4755.11 | 1.48 / 12.41 ms |
+| Zombie-only | 614 | 4764.91 | 2.06 / 9.18 ms |
+| Zombie-only + fast path | 615 | 4781.24 | 0.63 / 6.90 ms |
+
+FIT-positive proactive victims fell from 1,302 requests to zero.
+The `[3,2,1,1]` subgroup lost timely roots (2, 1, then 0), so the
+aggregate gain does not imply an improvement for all shapes. The final
+combination is the scheduler default; `OURS1_V1_TUNING=baseline` or
+the tuning controller's explicit arms can still reproduce the legacy
+policy for comparison. Wide banking remains off by default.
+
 ## GPU2 wide-bank ablation
 
 With `dad7678`, all 50 CPU checks passed in the pinned vLLM 0.34.0

@@ -1,6 +1,7 @@
 """Run an exclusive-GPU frozen replay, optionally as a sequential pair."""
 
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -23,6 +24,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIT = REPO / "assets" / "OURS1_FIT_MODEL.json"
 SUCCESS = {"FINISHED_LENGTH_CAPPED"}
+CONFIG_RECEIPT = "ENGINE_CONFIG.json"
+TUNING_MODES = ("baseline", "zombie", "fast", "zombie_fast")
 
 
 def program_hashes(programs):
@@ -41,6 +44,60 @@ def kv_capacity(work):
     matches = re.findall(r"GPU KV cache size: ([0-9,]+) tokens", log)
     need(len(matches) == 1, "missing or ambiguous native KV capacity receipt")
     return int(matches[0].replace(",", ""))
+
+
+def verify_engine_config(work, config, fit_sha256, *, server_pid=None):
+    path = work / CONFIG_RECEIPT
+    need(path.is_file(), "missing engine configuration receipt")
+    row, digest = read_json(path)
+    pid = row.get("pid")
+    expected = dict(
+        schema=1, pid=pid, ablation=config["ablation"], wide_bank=config["wide_bank"],
+        proactive_preemption=config["proactive_preemption"], fit_sha256=fit_sha256,
+        scheduler_sha256=config["program_sha256"]["v1_scheduler.py"],
+    )
+    if "tuning" in config:
+        expected.update(tuning=config["tuning"], zombie_only=config["zombie_only"],
+                        full_batch_fast=config["full_batch_fast"])
+    need(type(pid) is int and pid > 0 and row == expected,
+         "engine configuration does not match the launcher")
+    if server_pid is not None:
+        need(os.getpgid(pid) == server_pid, "configuration receipt is not from this server")
+    return dict(effective=row, sha256=digest)
+
+
+def tuning_telemetry(work, config):
+    start, _ = read_json(work / "http" / "START.json")
+    samples, full_samples, waits = [], [], []
+    counts = Counter()
+    for line in (work / "tuning.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        if not start["origin"] <= row["time"] < start["cutoff"]:
+            continue
+        if row["event"] == "schedule":
+            samples.append(row["cpu_ms"])
+            waits.append(row["waiting"])
+            if row["full"]:
+                full_samples.append(row["cpu_ms"])
+            counts["fast_samples"] += row["fast"]
+        else:
+            need(row["event"] == "preempt", "unknown tuning event")
+            counts[row["path"] + "_preempted_requests"] += 1
+            if row["reason"] is not None:
+                counts["proactive_" + row["reason"]] += 1
+    need(samples and full_samples, "missing saturated scheduling samples")
+    need(not config["zombie_only"] or not counts["proactive_forecast_positive"],
+         "zombie-only displaced a healthy request")
+    need(bool(counts["fast_samples"]) == config["full_batch_fast"], "unexpected fast-path use")
+
+    def quantiles(values):
+        ordered = sorted(values)
+        return dict(count=len(values), p50=ordered[len(values) // 2],
+                    p95=ordered[min(len(values) - 1, int(len(values) * .95))],
+                    max=ordered[-1])
+
+    return dict(scheduler_cpu_ms=quantiles(samples), full_batch_cpu_ms=quantiles(full_samples),
+                waiting=quantiles(waits), counters=dict(counts))
 
 
 def slot_steps(work):
@@ -135,13 +192,15 @@ def launch(args, arm):
     # V1 appends a UUID to its Unix socket path. Put each arm's IPC in a
     # private short directory; the artifact directory can be arbitrarily long.
     with TemporaryDirectory(prefix="o1_", dir="/tmp") as ipc_dir:
-        launch_with_ipc(args, arm, ipc_dir)
+        return launch_with_ipc(args, arm, ipc_dir)
 
 
 def launch_with_ipc(args, arm, ipc_dir):
     work = args.out / arm
     work.mkdir()
     programs = args.reference_programs if arm == "reference" else REPO / "programs"
+    ablation = getattr(args, "ablation", None)
+    tuning = getattr(args, "tuning", None)
     env = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=args.gpu_uuid,
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1", VLLM_PLUGINS="",
                VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
@@ -157,8 +216,16 @@ def launch_with_ipc(args, arm, ipc_dir):
         path = args.out / "cache" / leaf
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)
-    for key in ("OURS1_V1_REPLAY_AUDIT", "OURS1_V1_SMOKE_AUDIT", "OURS1_V1_SLOT_TRACE"):
+    for key in ("OURS1_V1_REPLAY_AUDIT", "OURS1_V1_SMOKE_AUDIT", "OURS1_V1_SLOT_TRACE",
+                "OURS1_V1_ABLATION", "OURS1_V1_CONFIG_RECEIPT", "OURS1_V1_TUNING",
+                "OURS1_V1_TUNING_TRACE"):
         env.pop(key, None)
+    if ablation is not None:
+        env["OURS1_V1_ABLATION"] = ablation
+        env["OURS1_V1_CONFIG_RECEIPT"] = str(work / CONFIG_RECEIPT)
+    if tuning is not None:
+        env["OURS1_V1_TUNING"] = tuning
+        env["OURS1_V1_TUNING_TRACE"] = str(work / "tuning.jsonl")
     if args.smoke or args.preemption_probe:
         env["OURS1_V1_REPLAY_AUDIT"] = str(work / "replay-audit.jsonl")
         if arm == "ours1":
@@ -180,10 +247,16 @@ def launch_with_ipc(args, arm, ipc_dir):
             "--no-enable-prefix-caching", "--scheduler-cls", sched]
     if args.kv_cache_bytes is not None:
         argv += ["--kv-cache-memory-bytes", str(args.kv_cache_bytes)]
-    dump(work / "SERVER_CONFIG.json", dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
-                                          program_sha256=program_hashes(programs),
-                                          wide_bank=env["OURS1_V1_WIDE_BANK"] == "1" and arm != "native",
-                                          proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1"))
+    config = dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
+                  program_sha256=program_hashes(programs),
+                  wide_bank=env["OURS1_V1_WIDE_BANK"] == "1" and arm != "native",
+                  proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1" and ablation != "no_preemption")
+    if ablation is not None:
+        config["ablation"] = ablation
+    if tuning is not None:
+        config.update(tuning=tuning, zombie_only=tuning in ("zombie", "zombie_fast"),
+                      full_batch_fast=tuning in ("fast", "zombie_fast"))
+    dump(work / "SERVER_CONFIG.json", config)
     print(f"starting {arm}, GPU{args.gpu}, logs {work}", flush=True)
     with (work / "server.log").open("x") as server_log, (work / "client.log").open("x") as client_log:
         server = subprocess.Popen(argv, env=env, stdout=server_log, stderr=subprocess.STDOUT,
@@ -212,6 +285,14 @@ def launch_with_ipc(args, arm, ipc_dir):
                           file=stream)
 
             ownership()
+            engine_config = None
+            if ablation is not None:
+                engine_config = verify_engine_config(
+                    work, config, hashlib.sha256(FIT.read_bytes()).hexdigest(), server_pid=server.pid,
+                )
+                print(f"ENGINE_CONFIG_PASS={ablation}", flush=True)
+                if getattr(args, "ablation_startup_check", False):
+                    return engine_config
             if args.preemption_probe:
                 request = [sys.executable, "-B", str(HERE / "probe_preemption.py"),
                            "--port", str(port)]
@@ -226,6 +307,7 @@ def launch_with_ipc(args, arm, ipc_dir):
             client = subprocess.Popen(request, env=env, stdout=client_log, stderr=subprocess.STDOUT)
             window = args.window or read_json(args.workload)[0]["H"]
             wait_run(client, window + 600, ownership)
+            return engine_config
         finally:
             if client is not None and client.poll() is None:
                 client.terminate()
@@ -263,6 +345,10 @@ def main():
     ap.add_argument("--reference-programs", type=Path,
                     help="load a frozen Ours1 V1 programs/ snapshot (the reference in pair mode)")
     ap.add_argument("--single-arm", action="store_true", help="audit one Ours1 arm without a comparator")
+    ap.add_argument("--ablation", help="one registered Ours1 V1 component, or full (single-arm only)")
+    ap.add_argument("--ablation-startup-check", action="store_true",
+                    help="verify the ablation receipt on GPU without running a replay")
+    ap.add_argument("--tuning", choices=TUNING_MODES, help="run an instrumented GPU2 tuning arm")
     banking = ap.add_mutually_exclusive_group()
     banking.add_argument("--wide-bank", action="store_true", help="opt in to wide-cohort slot banking")
     banking.add_argument("--wide-bank-ablation", action="store_true",
@@ -274,6 +360,19 @@ def main():
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--reverse", action="store_true")
     args = ap.parse_args()
+    if args.tuning is not None and (args.ablation != "full" or args.gpu != 2):
+        ap.error("--tuning requires --ablation full on GPU2")
+    if args.ablation_startup_check and args.ablation is None:
+        ap.error("--ablation-startup-check requires --ablation")
+    if args.ablation is not None:
+        if not args.single_arm or args.reference_programs or args.wide_bank or not args.preemption:
+            ap.error("--ablation requires --single-arm --preemption, local source, and banking off")
+        # Append rather than prepend: absolute ours1.* is unique, while the
+        # launcher's local replay imports must continue resolving here.
+        sys.path.append(str(REPO / "programs"))
+        from ours1.v1_policy import ABLATIONS
+        if args.ablation not in ("full", *ABLATIONS):
+            ap.error(f"unknown --ablation: {args.ablation!r}")
     if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
     if args.single_arm and (
@@ -319,22 +418,37 @@ def main():
         if args.single_arm:
             arm = "reference" if args.reference_programs else "ours1"
             expected = program_hashes(args.reference_programs or REPO / "programs")
-            launch(args, arm)
+            engine_config = launch(args, arm)
             work = args.out / arm
-            result, attempted, finished = audited_trace(work / "http")
             config, _ = read_json(work / "SERVER_CONFIG.json")
+            fit_sha256 = hashlib.sha256(FIT.read_bytes()).hexdigest()
             need(config["program_sha256"] == expected and
                  program_hashes(args.reference_programs or REPO / "programs") == expected,
                  "running scheduler snapshot changed")
             need(config["wide_bank"] == args.wide_bank and
-                 config["proactive_preemption"] == args.preemption, "single-arm settings changed")
+                 config["proactive_preemption"] == (args.preemption and args.ablation != "no_preemption"),
+                 "single-arm settings changed")
+            if args.ablation is not None:
+                need(config["ablation"] == args.ablation and
+                     verify_engine_config(work, config, fit_sha256) == engine_config,
+                     "engine configuration changed after startup")
+            if args.ablation_startup_check:
+                dump(args.out / "STARTUP.json", dict(gate="PASS", ablation_engine=engine_config,
+                                                   kv_capacity_tokens=kv_capacity(work)))
+                return
+            result, attempted, finished = audited_trace(work / "http")
             telemetry = slot_steps(work)
             need(args.wide_bank or telemetry["bank_model_steps"] == 0,
                  "disabled wide bank reserved slots")
             result.update(arm=arm, runtime=config, kv_capacity_tokens=kv_capacity(work),
-                          fit_sha256=hashlib.sha256(FIT.read_bytes()).hexdigest(),
+                          fit_sha256=fit_sha256,
                           attempted_inputs=len(attempted), finished_prompt_receipts=len(finished),
                           wide_bank_slot_steps=telemetry)
+            if engine_config is not None:
+                result["ablation_engine"] = engine_config
+            if args.tuning is not None:
+                need(config["tuning"] == args.tuning, "tuning setting changed during replay")
+                result["tuning_telemetry"] = tuning_telemetry(work, config)
             dump(args.out / "SINGLE.json", result)
             print(json.dumps(dict(gate=result["gate"], source_rate=result["manifest"]["source_rate"],
                                   window_seconds=result["manifest"]["window_seconds"],

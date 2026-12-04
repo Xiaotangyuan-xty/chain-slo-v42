@@ -11,6 +11,23 @@ import time
 from .chain_admission import blocks, select
 
 
+ABLATIONS = {
+    "no_future_critical": "Omit successor stages from the feasibility critical path.",
+    "no_future_work": "Omit successor stages from the remaining-work denominator.",
+    "unit_reward": "Rank expected timely workflows rather than expected credited tokens.",
+    "fixed_decode": "Predict at a fixed 50 ms/decode step rather than measured speed.",
+    "no_cohort_packing": "Pack complete submissions member-by-member in normal FIT admission.",
+    "no_kv_lookahead": "Reserve only through the next token, rather than the next 50.",
+    "no_successor_boost": "Remove the 2x successor priority multiplier (not victim protection).",
+    "no_standby_refill": "Do not cache and refill unselected standby cohorts.",
+    "no_standby_floor": "Allow low-scoring positive new cohorts in the standby cache.",
+    "no_plan_cooldown": "Remove the 15-step FIT cooldown; keep displacement throttling.",
+    "no_preemption": "Disable proactive workflow displacement, not native preemption.",
+    "no_fast_track": "Route ready successors through regular FIT admission.",
+    "no_handoff": "Disable the 120 ms slot reservation, retaining fast-track priority.",
+}
+
+
 def _index(value):
     return type(value) is int and value >= 0
 
@@ -146,15 +163,23 @@ class Displacement:
     victim_floor: float
     retained: tuple[str, ...] = ()
     dropped: tuple[str, ...] = ()
+    victim_reasons: tuple[str, ...] = ()
 
 
 class WorkflowPlanner:
     """Rank complete waiting cohorts and fast-track admitted successors."""
 
     def __init__(self, forecaster, handoff_seconds=0.12, prune_grace_seconds=3600.0,
-                 wide_hold_seconds=2.0, wide_wait_seconds=1.0):
+                 wide_hold_seconds=2.0, wide_wait_seconds=1.0, ablation="full",
+                 zombie_only=False):
+        if ablation != "full" and ablation not in ABLATIONS:
+            raise ValueError(f"Unknown Ours1 V1 ablation: {ablation!r}")
         self.forecaster = forecaster
-        self.handoff_seconds = handoff_seconds
+        self.ablation = ablation
+        self.zombie_only = zombie_only
+        self.handoff_seconds = 0.0 if ablation == "no_handoff" else handoff_seconds
+        self.kv_horizon = 1 if ablation == "no_kv_lookahead" else 50
+        self.successor_boost = 1.0 if ablation == "no_successor_boost" else 2.0
         self.prune_grace_seconds = prune_grace_seconds
         self.chains = {}
         self.bindings = {}
@@ -293,7 +318,8 @@ class WorkflowPlanner:
             cap = member.generation_caps[member.stage] if member.generation_caps else r.max_tokens
         else:
             cap = r.max_tokens
-        return blocks(dict(prompt=r.prompt, generated=r.generated, max_tokens=cap), block_size)
+        return blocks(dict(prompt=r.prompt, generated=r.generated, max_tokens=cap),
+                      block_size, horizon=self.kv_horizon)
 
     def _estimate_goal(self, cid, member, chain, requests, now, token_seconds):
         meta = dict(
@@ -310,6 +336,9 @@ class WorkflowPlanner:
         estimate = self.forecaster.estimate(
             meta, member.stage, views, chain.deadline - now, token_seconds
         )
+        if self.ablation == "unit_reward" and estimate.get("remaining_work"):
+            estimate = dict(estimate, expected_credited_tokens=estimate["probability"],
+                            score=estimate["probability"] / estimate["remaining_work"])
         return dict(**estimate, chain=cid, stage=member.stage, deadline=chain.deadline,
                     arrival=min(r.arrival for r in requests), members=views)
 
@@ -349,7 +378,7 @@ class WorkflowPlanner:
             if expired_or_failed:
                 # No timely cohort remains to protect. Release only the members needed.
                 for r in requests:
-                    victims.append((0.0, 0.0, cid, (r,), native_blocks[r.request_id]))
+                    victims.append((0.0, 0.0, cid, (r,), native_blocks[r.request_id], "expired_or_failed"))
                 continue
             if (len(requests) > maximum or
                 len(requests) + len(chain.observed.get(member.stage, ())) != member.widths[member.stage]):
@@ -357,13 +386,19 @@ class WorkflowPlanner:
             goal = self._estimate_goal(cid, member, chain, requests, now, token_seconds)
             if not goal.get("supported", True):
                 continue
+            positive = goal["probability"] > 0
+            if self.zombie_only:
+                minimum = goal.get("critical_min_seconds")
+                if positive or minimum is None or minimum <= chain.deadline - now:
+                    continue
             if goal["probability"] > 0 and 0 < (goal.get("current_remaining_tokens") or 0) <= 16:
                 continue  # Finishing a useful near-complete stage is cheaper.
             floor = goal["score"] * (2.0 if member.stage > 0 else 1.5)
             # A live request could still resume later, including a zero-probability estimate.
             recompute = sum(r.prompt + r.generated for r in requests) / self.forecaster.prefill_unit
             returned = sum(native_blocks[r.request_id] for r in requests)
-            victims.append((floor, recompute, cid, requests, returned))
+            victims.append((floor, recompute, cid, requests, returned,
+                            "forecast_positive" if positive else "forecast_zero"))
         if not victims:
             return None
         victims.sort(key=lambda row: (row[0], row[1], -row[4], row[2]))
@@ -395,13 +430,15 @@ class WorkflowPlanner:
             goal = self._estimate_goal(cid, member, chain, siblings, now, token_seconds)
             if not goal["probability"] or not goal.get("remaining_work"):
                 continue
-            rep_boost = 2.0 if member.stage > 0 else 1.0
+            rep_boost = self.successor_boost if member.stage > 0 else 1.0
             picked, cost, released, floor = [], 0.0, 0, 0.0
+            reasons = []
             reserved = planned_blocks
-            for price, extra, _, cohort, returned in victims:
+            for price, extra, _, cohort, returned, reason in victims:
                 if len(picked) + len(cohort) > maximum:
                     continue
                 picked.extend(r.request_id for r in cohort)
+                reasons.extend([reason] * len(cohort))
                 cost += extra
                 released += returned
                 reserved -= sum(running_growth.get(r.request_id, 0) for r in cohort)
@@ -429,7 +466,8 @@ class WorkflowPlanner:
                                             retained=tuple(rid for i, row in enumerate(admissions)
                                                            if i in keep for rid in row.members),
                                             dropped=tuple(rid for i, row in enumerate(admissions)
-                                                          if i not in keep for rid in row.members))
+                                                          if i not in keep for rid in row.members),
+                                            victim_reasons=tuple(reasons))
             if cid == target_chain and best is not None:
                 return best
         return best
@@ -596,9 +634,17 @@ class WorkflowPlanner:
         fast_track = []
         scores = {}
         eligible = sorted(
-            (r for r in ready if r[1].stage > 0 and r[2].admitted_score is not None),
+            (r for r in ready if r[1].stage > 0 and r[2].admitted_score is not None
+             and self.ablation != "no_fast_track"),
             key=lambda r: (-r[2].admitted_score, r[2].deadline, r[0]),
         )
+        if self.ablation == "no_fast_track":
+            # Preserve the inter-stage gap reservation until the successor is
+            # ready, then let ordinary FIT arbitrate it against other cohorts.
+            for cid, member, chain, _, _ in ready:
+                if chain.handoff is not None and chain.handoff[0] == member.stage:
+                    handoffs.pop(cid, None)
+                    chain.handoff = None
         held = self._handoff_slots(handoffs, slots)
         taken = set()
         for cid, member, chain, siblings, need in eligible:
@@ -681,7 +727,8 @@ class WorkflowPlanner:
                 visible.extend(ids)
                 refill.extend(ids)
                 scores.update(dict.fromkeys(ids, previous.score))
-                admissions.append(Admission(ids, need, previous.score * (2.0 if previous.stage > 0 else 1.0)))
+                admissions.append(Admission(
+                    ids, need, previous.score * (self.successor_boost if previous.stage > 0 else 1.0)))
                 promoted.add(previous.chain_id)
                 slots -= len(ids)
                 free_blocks -= need
@@ -715,7 +762,11 @@ class WorkflowPlanner:
                         cid, member.stage, tuple(r.request_id for r in siblings),
                         goal["score"], goal.get("critical_min_seconds"), token_seconds,
                     ))
-                if len(siblings) <= slots and need <= free_blocks:
+                fits_cohort = len(siblings) <= slots and need <= free_blocks
+                fits_member = self.ablation == "no_cohort_packing" and any(
+                    self.lookahead_blocks(r, block_size) <= free_blocks for r in siblings
+                )
+                if fits_cohort or fits_member:
                     fit_goals.append(goal)
                 else:
                     if len(siblings) <= slots and need > free_blocks:
@@ -726,11 +777,11 @@ class WorkflowPlanner:
 
             continued = {goal["chain"] for goal in all_goals if goal["stage"] > 0}
             fit_goals.sort(key=lambda g: (
-                -g["score"] * (2.0 if g["chain"] in continued else 1.0),
+                -g["score"] * (self.successor_boost if g["chain"] in continued else 1.0),
                 g["deadline"], g["arrival"], g["chain"],
             ))
             wide_options.sort(key=lambda row: (
-                -row.score * (2.0 if row.stage > 0 else 1.0), row.chain_id,
+                -row.score * (self.successor_boost if row.stage > 0 else 1.0), row.chain_id,
             ))
             if ready:
                 self._wide_candidates = tuple(wide_options)
@@ -750,7 +801,10 @@ class WorkflowPlanner:
             else:
                 chosen, decisions = select(
                     fit_goals, free_blocks, slots, block_size,
-                    continued_chains=continued, continued_incumbent_factor=2.0,
+                    continued_chains=continued, continued_incumbent_factor=self.successor_boost,
+                    use_cohort=self.ablation != "no_cohort_packing",
+                    reservation_horizon=self.kv_horizon,
+                    allow_first_member_overbudget=self.ablation != "no_cohort_packing",
                 )
             if chosen is None:
                 # No usable FIT donor: do not let unknown feasibility make
@@ -758,7 +812,7 @@ class WorkflowPlanner:
                 unknown = (g for g in fit_goals if not g.get("supported", True))
                 for g in sorted(unknown, key=lambda goal: goal["arrival"]):
                     views = g["members"]
-                    need = sum(blocks(v, block_size) for v in views)
+                    need = sum(blocks(v, block_size, horizon=self.kv_horizon) for v in views)
                     if len(views) <= slots and need <= free_blocks:
                         ids = tuple(v["request"] for v in views)
                         visible.extend(ids)
@@ -767,6 +821,10 @@ class WorkflowPlanner:
                         free_blocks -= need
             else:
                 spent = 0
+                charges = {
+                    v["request"]: blocks(v, block_size, horizon=self.kv_horizon)
+                    for g in fit_goals for v in g["members"]
+                } if self.ablation == "no_cohort_packing" else None
                 for row in decisions:
                     if not row["selected"]:
                         continue
@@ -774,11 +832,13 @@ class WorkflowPlanner:
                         continue
                     visible.extend(row["selected"])
                     slots -= len(row["selected"])
-                    spent += row["reservation_blocks"]
+                    charge = (row["reservation_blocks"] if charges is None else
+                              sum(charges[rid] for rid in row["selected"]))
+                    spent += charge
                     if row["probability"] > 0:
                         scores.update(dict.fromkeys(row["selected"], row["score"]))
-                    priority = row["score"] * (2.0 if row["stage"] > 0 else 1.0)
-                    admissions.append(Admission(tuple(row["selected"]), row["reservation_blocks"], priority))
+                    priority = row["score"] * (self.successor_boost if row["stage"] > 0 else 1.0)
+                    admissions.append(Admission(tuple(row["selected"]), charge, priority))
                 free_blocks = max(0, free_blocks - spent)
                 for row in decisions:
                     if row["probability"] > 0 and not row["selected"]:
@@ -792,7 +852,7 @@ class WorkflowPlanner:
                 if r["stage"] == 0 and r["selected"] and r["probability"] > 0
                 and r["admit_tier"] != "best_effort_single"
             ]
-            floor = 0.85 * min(admitted_st0, default=0.0)
+            floor = 0.0 if self.ablation == "no_standby_floor" else 0.85 * min(admitted_st0, default=0.0)
             unselected = []
             for row in decisions:
                 if row["probability"] > 0 and not row["selected"]:
@@ -807,7 +867,7 @@ class WorkflowPlanner:
                         g["score"], g.get("critical_min_seconds"), g["deadline"],
                     ))
             unselected.sort(key=lambda item: (
-                -item[3] * (2.0 if item[1] > 0 else 1.0), item[5], item[0],
+                -item[3] * (self.successor_boost if item[1] > 0 else 1.0), item[5], item[0],
             ))
             new_standby = []
             for cid, stage, members, score, cmin, _ in unselected:
@@ -815,7 +875,9 @@ class WorkflowPlanner:
                     standby_filtered = True
                     continue
                 new_standby.append(_Standby(cid, stage, members, score, cmin, token_seconds))
-            self.standby = tuple(new_standby)
+            self.standby = () if self.ablation == "no_standby_refill" else tuple(new_standby)
+            if self.ablation == "no_standby_refill":
+                standby_filtered = False
 
         if not visible and not running:
             # When idle, a conservative logical KV estimate must not deadlock

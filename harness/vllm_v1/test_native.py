@@ -4,6 +4,7 @@ import json
 import os
 import time
 import unittest
+from unittest.mock import patch
 
 
 @unittest.skipUnless(os.environ.get("OURS1_V1_TEST_MODEL"), "needs the vLLM 0.34 environment and model config")
@@ -32,7 +33,10 @@ class NativeTests(unittest.TestCase):
         spec = FullAttentionSpec(block_size=16, num_kv_heads=8, head_size=128, dtype=torch.float32)
         cache = KVCacheConfig(64, [], [KVCacheGroupSpec(["layer.0"], spec)])
         self.assertIs(cfg.scheduler_config.get_scheduler_cls(), ChainScheduler)
-        self.scheduler = ChainScheduler(cfg, cache, StructuredOutputManager(cfg), block_size=16)
+        # These regressions also cover the legacy policy used as the measured
+        # reference; do not lose that coverage when release defaults change.
+        with patch.dict(os.environ, {"OURS1_V1_TUNING": "baseline"}):
+            self.scheduler = ChainScheduler(cfg, cache, StructuredOutputManager(cfg), block_size=16)
         self.cfg, self.cache, self.structured = cfg, cache, StructuredOutputManager(cfg)
         self.deadline = time.time() + 120
 
@@ -163,6 +167,51 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(victim.status, RequestStatus.PREEMPTED)
         self.assertEqual(victim.num_computed_tokens, 0)
         self.assertEqual(victim.num_output_tokens, 1)
+
+    def test_full_batch_fast_path_keeps_hidden_order_and_abort(self):
+        from unittest.mock import patch
+        from test_policy import MockForecaster
+        from vllm.v1.request import RequestStatus
+
+        s = self.scheduler
+        s.workflow_planner.forecaster = MockForecaster()
+        s._workflow_full_batch_fast = True
+        for rid in ("a", "b"):
+            s.add_request(self._ranked_request(rid, rid))
+        self.finish_step(s.schedule())
+        for rid in ("c", "d"):
+            s.add_request(self._ranked_request(rid, rid))
+        waiting = s.waiting
+        with patch.object(s, "_schedule_hidden_waiting", wraps=s._schedule_hidden_waiting) as fast:
+            step = s.schedule()
+            fast.assert_called_once()
+        self.assertEqual(set(step.num_scheduled_tokens), {"a", "b"})
+        self.assertIs(s.waiting, waiting)
+        self.assertEqual([r.request_id for r in waiting], ["c", "d"])
+        self.finish_step(step)
+        s.finish_requests("c", RequestStatus.FINISHED_ABORTED)
+        self.assertEqual([r.request_id for r in waiting], ["d"])
+        self.assertNotIn("c", s.workflow_planner.bindings)
+
+    def test_hidden_waiting_restores_native_reinserts_in_exact_order_on_exception(self):
+        from unittest.mock import patch
+        from ours1.v1_replay import ReplayScheduler
+
+        s = self.scheduler
+        waiting = s.waiting
+        waiting.extend(["pending-1", "pending-2"])
+
+        def native(throttle):
+            self.assertFalse(s.waiting)
+            s.waiting.prepend_request("preempted-1")
+            s.waiting.prepend_request("preempted-2")
+            raise RuntimeError("synthetic failure")
+
+        with patch.object(ReplayScheduler, "schedule", side_effect=native):
+            with self.assertRaisesRegex(RuntimeError, "synthetic failure"):
+                s._schedule_hidden_waiting(False)
+        self.assertIs(s.waiting, waiting)
+        self.assertEqual(list(waiting), ["preempted-2", "preempted-1", "pending-1", "pending-2"])
 
     def test_partial_slot_displacement_rescues_wide_cohort_and_respects_cooldown(self):
         from test_policy import MockForecaster
@@ -432,6 +481,66 @@ class NativeTests(unittest.TestCase):
             os.environ["OURS1_V1_WIDE_BANK"] = "1"
             on = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
             self.assertEqual(on.workflow_planner.wide_hold_seconds, 2)
+
+    def test_release_defaults_match_the_audited_zombie_fast_arm(self):
+        from ours1.v1_scheduler import ChainScheduler
+
+        with patch.dict(os.environ, {"OURS1_V1_WIDE_BANK": "0", "OURS1_V1_PREEMPTION": "1"}):
+            os.environ.pop("OURS1_V1_TUNING", None)
+            default = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+            os.environ["OURS1_V1_TUNING"] = "zombie_fast"
+            winner = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+        for s in (default, winner):
+            self.assertTrue(s.workflow_planner.zombie_only)
+            self.assertTrue(s._workflow_full_batch_fast)
+            self.assertTrue(s._workflow_allow_preemption)
+            self.assertEqual(s.workflow_planner.wide_hold_seconds, 0)
+        self.assertFalse(self.scheduler.workflow_planner.zombie_only)
+        self.assertFalse(self.scheduler._workflow_full_batch_fast)
+
+    def test_ablation_environment_changes_only_the_requested_scheduler_setting(self):
+        from unittest.mock import patch
+        from ours1.v1_policy import ABLATIONS
+        from ours1.v1_scheduler import ChainScheduler
+
+        for mode in ("full", *ABLATIONS):
+            with self.subTest(mode=mode), patch.dict(os.environ, {
+                "OURS1_V1_ABLATION": mode, "OURS1_V1_PREEMPTION": "1", "OURS1_V1_WIDE_BANK": "0",
+            }):
+                s = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+                planner = s.workflow_planner
+                self.assertEqual(planner.ablation, mode)
+                self.assertEqual(planner.wide_hold_seconds, 0)
+                self.assertEqual(planner.handoff_seconds, 0 if mode == "no_handoff" else 0.12)
+                self.assertEqual(planner.kv_horizon, 1 if mode == "no_kv_lookahead" else 50)
+                self.assertEqual(planner.successor_boost, 1 if mode == "no_successor_boost" else 2)
+                self.assertEqual(planner.forecaster.include_future_work, mode != "no_future_work")
+                self.assertEqual(planner.forecaster.include_future_critical, mode != "no_future_critical")
+                self.assertEqual(s._workflow_allow_preemption, mode != "no_preemption")
+                self.assertEqual(s._workflow_plan_cooldown, 0 if mode == "no_plan_cooldown" else 15)
+                s._workflow_decode_steps.extend([0.025] * 8)
+                self.assertAlmostEqual(s._workflow_token_seconds(), 0.05 if mode == "fixed_decode" else 0.025)
+
+    def test_scheduler_writes_effective_ablation_receipt_at_initialization(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from ours1 import v1_scheduler
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "ENGINE_CONFIG.json"
+            with patch.dict(os.environ, {
+                "OURS1_V1_ABLATION": "no_preemption", "OURS1_V1_PREEMPTION": "1",
+                "OURS1_V1_WIDE_BANK": "0", "OURS1_V1_CONFIG_RECEIPT": str(path),
+            }):
+                s = v1_scheduler.ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
+            self.assertEqual(json.loads(path.read_text()), dict(
+                schema=1, pid=os.getpid(), ablation="no_preemption",
+                wide_bank=False, proactive_preemption=False,
+                fit_sha256=s.workflow_planner.forecaster.fit_sha256,
+                scheduler_sha256=hashlib.sha256(Path(v1_scheduler.__file__).read_bytes()).hexdigest(),
+            ))
 
     def test_vllm_zmq_rejects_long_linux_ipc_path_and_binds_short_one(self):
         from pathlib import Path
