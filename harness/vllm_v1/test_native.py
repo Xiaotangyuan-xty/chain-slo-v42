@@ -113,7 +113,7 @@ class NativeTests(unittest.TestCase):
         from vllm.v1.request import Request
 
         s = self.scheduler
-        s.max_num_active_reqs = 5
+        s.max_num_active_reqs = s.max_num_running_reqs = 5
         for i in range(4):
             s.add_request(Request(str(i), [10] * 3, SamplingParams(max_tokens=16), None))
         self.finish_step(s.schedule())
