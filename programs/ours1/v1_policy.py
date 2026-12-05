@@ -105,9 +105,10 @@ class RequestView:
     arrival: float
 
     def forecast_view(self, member, cap):
-        prefill = max(0, self.prompt + self.generated - self.computed)
-        if self.computed >= self.prompt:
-            prefill = 0
+        # After recompute preemption, a request can have rebuilt its prompt
+        # KV but still need to replay part of its already-emitted history.
+        # Its last emitted token is the input of the next decode step.
+        prefill = max(0, self.prompt + max(0, self.generated - 1) - self.computed)
         return dict(
             request=self.request_id, member=member, declared_input=self.prompt,
             prompt=self.prompt, generated=self.generated, prefill_tokens=prefill,

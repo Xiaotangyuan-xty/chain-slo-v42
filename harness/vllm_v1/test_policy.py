@@ -41,6 +41,17 @@ class MockForecaster:
 
 
 class PolicyTests(unittest.TestCase):
+    def test_forecast_charges_recompute_beyond_the_prompt_until_decode_ready(self):
+        def pending(generated, computed):
+            r = view("req", prompt=32, generated=generated, computed=computed)
+            return r.forecast_view(0, 40)["prefill_tokens"]
+
+        self.assertEqual(pending(0, 0), 32)
+        self.assertEqual(pending(9, 16), 24)
+        self.assertEqual(pending(9, 32), 8)
+        self.assertEqual(pending(9, 36), 4)
+        self.assertEqual(pending(9, 40), 0)
+
     def setUp(self):
         self.forecaster = MockForecaster()
         self.planner = WorkflowPlanner(self.forecaster)
