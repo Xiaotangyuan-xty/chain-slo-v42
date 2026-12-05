@@ -107,6 +107,28 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(len(s.workflow_planner.chains["test"].observed[0]), 2)
         self.assertFalse(s.requests)
 
+    def test_decode_clock_charges_mixed_steps_and_counts_actual_output(self):
+        from vllm import SamplingParams
+        from vllm.v1.outputs import ModelRunnerOutput
+        from vllm.v1.request import Request
+
+        s = self.scheduler
+        s.max_num_active_reqs = 5
+        for i in range(4):
+            s.add_request(Request(str(i), [10] * 3, SamplingParams(max_tokens=16), None))
+        self.finish_step(s.schedule())
+        self.assertIsNone(s._workflow_decode_sample)  # Initial prefill is not a decode sample.
+        s.add_request(Request("prefill", [10] * 32, SamplingParams(max_tokens=16), None))
+        with patch.object(s._workflow_decode_clock, "observe") as observe:
+            step = s.schedule()
+            self.assertGreater(step.num_scheduled_tokens["prefill"], 1)
+            self.assertTrue(all(step.num_scheduled_tokens[str(i)] == 1 for i in range(4)))
+            ids = list(reversed(step.num_scheduled_tokens))
+            s.update_from_output(step, ModelRunnerOutput(
+                req_ids=ids, sampled_token_ids=[[] if rid == "3" else [20] for rid in ids],
+            ))
+            self.assertEqual(observe.call_args.args[1:], (4, 3))
+
     def test_both_arms_schedule_declared_cap_but_stop_at_frozen_target(self):
         from ours1.v1_replay import ReplayScheduler, TARGET_KEY
         from vllm import SamplingParams
@@ -245,7 +267,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(set(step2.preempted_req_ids), {"old"})
         self.assertTrue({"w0", "w1"}.issubset(set(step2.num_scheduled_tokens)))
 
-    def test_event_driven_cooldown_catches_missed_arrivals_and_ema_timing(self):
+    def test_event_driven_cooldown_catches_missed_arrivals(self):
         from test_policy import MockForecaster
         from vllm import SamplingParams
         from vllm.v1.request import Request
@@ -282,15 +304,6 @@ class NativeTests(unittest.TestCase):
         s2 = scheduler.schedule()
         self.assertGreater(forecaster.calls, calls_after_s0)
         self.assertIn("b", s2.num_scheduled_tokens)
-
-        # EMA token_seconds ignores tiny single-request steps when max_num_active_reqs >= 2
-        # and returns clamped blended value once >= 8 samples exist.
-        scheduler._workflow_decode_steps.clear()
-        scheduler._workflow_token_seconds_ema = None
-        for _ in range(10):
-            scheduler._workflow_decode_steps.append(0.04)
-        scheduler._workflow_token_seconds_ema = 0.04
-        self.assertAlmostEqual(scheduler._workflow_token_seconds(), 0.04, places=5)
 
     def _ranked_request(self, rid, cid, *, width=1, member=0, prompt=8, cap=64):
         from vllm import SamplingParams
@@ -518,7 +531,8 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(planner.forecaster.include_future_critical, mode != "no_future_critical")
                 self.assertEqual(s._workflow_allow_preemption, mode != "no_preemption")
                 self.assertEqual(s._workflow_plan_cooldown, 0 if mode == "no_plan_cooldown" else 15)
-                s._workflow_decode_steps.extend([0.025] * 8)
+                for _ in range(8):
+                    s._workflow_decode_clock.observe(0.025, 2, 2)
                 self.assertAlmostEqual(s._workflow_token_seconds(), 0.05 if mode == "fixed_decode" else 0.025)
 
     def test_scheduler_writes_effective_ablation_receipt_at_initialization(self):

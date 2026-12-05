@@ -1,13 +1,11 @@
 """Ours1 admission scheduler for the pinned vLLM 0.34.0 V1 backend."""
 
-from collections import deque
 from dataclasses import replace
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
-import statistics
 import time
 
 from vllm.v1.core.sched.interface import PauseState
@@ -15,6 +13,7 @@ from vllm.v1.kv_cache_interface import FullAttentionSpec
 from vllm.v1.request import RequestStatus
 
 from .chain_forecast import StageForecaster
+from .decode_clock import DecodeProgressClock
 from .v1_policy import Member, Plan, RequestView, WorkflowPlanner
 from .v1_replay import ReplayScheduler
 
@@ -90,10 +89,8 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_last_planned_waiting = None
         self._workflow_standby_filtered = False
         self._workflow_last_displacement = -15
-        self._workflow_decode_dispatch = None
-        self._workflow_decode_steps = deque(maxlen=128)
-        self._workflow_token_seconds_ema = None
-        self._workflow_token_seconds_alpha = 0.04
+        self._workflow_decode_sample = None
+        self._workflow_decode_clock = DecodeProgressClock()
         self._workflow_invalid_metadata = set()
         audit_path = os.environ.get("OURS1_V1_SMOKE_AUDIT")
         self._workflow_audit = Path(audit_path) if audit_path else None
@@ -132,16 +129,7 @@ class ChainScheduler(ReplayScheduler):
     def _workflow_token_seconds(self):
         if self._workflow_ablation == "fixed_decode":
             return 0.05
-        steps = self._workflow_decode_steps
-        if len(steps) >= 8:
-            recent_med = statistics.median(list(steps)[-32:])
-            ema = (
-                self._workflow_token_seconds_ema
-                if self._workflow_token_seconds_ema is not None
-                else recent_med
-            )
-            return max(0.01, min(0.2, 0.70 * ema + 0.30 * recent_med))
-        return 0.05
+        return self._workflow_decode_clock.estimate()
 
     def add_request(self, request):
         params = request.sampling_params
@@ -313,12 +301,14 @@ class ChainScheduler(ReplayScheduler):
 
     def schedule(self, throttle_prefills=False):
         step_start = time.monotonic()
-        self._workflow_decode_dispatch = None
+        self._workflow_decode_sample = None
         running = tuple(self.running)
-        decode = {
-            r.request_id for r in running
-            if r.num_computed_tokens >= r.num_prompt_tokens
-        }
+        # The one remaining token is the previous output. A request that
+        # rebuilt only its prompt after preemption is not yet a decoder.
+        decode = tuple(
+            (r, r.num_output_tokens) for r in running
+            if r.num_output_tokens and r.num_computed_tokens >= r.num_tokens - 1
+        )
         planned_waiting = bool(self.workflow_planner.bindings and self.waiting)
         slots = max(0, self.max_num_active_reqs - len(running) - self.num_waiting_for_streaming_input)
         can_displace = (
@@ -449,16 +439,18 @@ class ChainScheduler(ReplayScheduler):
             output = self._schedule_visible_waiting(waiting, waiting_ids, throttle_prefills)
         trace = self._workflow_tuning_trace
         if trace is not None and self.current_step % 32 == 0:
+            scheduled = output.num_scheduled_tokens
+            decode_n = sum(scheduled.get(r.request_id) == 1 for r, _ in decode)
             print(json.dumps(dict(event="schedule", time=step_start,
                                   cpu_ms=(time.monotonic() - step_start) * 1000,
-                                  waiting=len(self.waiting), full=slots == 0, fast=fast_step)),
+                                  waiting=len(self.waiting), full=slots == 0, fast=fast_step,
+                                  token_seconds=self._workflow_token_seconds(), ready_decode=len(decode),
+                                  scheduled_decode=decode_n,
+                                  other_scheduled_tokens=sum(scheduled.values()) - decode_n)),
                   file=trace)
         min_decode_batch = min(4, self.max_num_active_reqs)
-        if (
-            len(output.num_scheduled_tokens) >= min_decode_batch
-            and all(rid in decode and count == 1 for rid, count in output.num_scheduled_tokens.items())
-        ):
-            self._workflow_decode_dispatch = step_start
+        if len(decode) >= min_decode_batch and output.num_scheduled_tokens:
+            self._workflow_decode_sample = (step_start, decode)
         dispatch_at = time.monotonic() if output.scheduled_new_reqs else None
         for request in output.scheduled_new_reqs:
             rid = request.req_id
@@ -483,21 +475,15 @@ class ChainScheduler(ReplayScheduler):
         return output
 
     def update_from_output(self, scheduler_output, model_runner_output):
-        if self._workflow_decode_dispatch is not None:
-            duration = time.monotonic() - self._workflow_decode_dispatch
-            self._workflow_decode_dispatch = None
-            if duration >= 0.002:
-                clamped = min(0.2, duration)
-                self._workflow_decode_steps.append(clamped)
-                if self._workflow_token_seconds_ema is None:
-                    if len(self._workflow_decode_steps) >= 8:
-                        self._workflow_token_seconds_ema = statistics.median(self._workflow_decode_steps)
-                else:
-                    alpha = self._workflow_token_seconds_alpha
-                    self._workflow_token_seconds_ema = (
-                        (1.0 - alpha) * self._workflow_token_seconds_ema + alpha * clamped
-                    )
-        return super().update_from_output(scheduler_output, model_runner_output)
+        result = super().update_from_output(scheduler_output, model_runner_output)
+        if self._workflow_decode_sample is not None:
+            start, ready = self._workflow_decode_sample
+            self._workflow_decode_sample = None
+            self._workflow_decode_clock.observe(
+                time.monotonic() - start, len(ready),
+                sum(r.num_output_tokens > before for r, before in ready),
+            )
+        return result
 
     def shutdown(self):
         try:
