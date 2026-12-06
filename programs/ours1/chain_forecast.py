@@ -36,7 +36,8 @@ class StageForecaster:
 
     def __init__(self, model=None, future_cache_capacity=8192,
                  static_cache_capacity=4096, *, masked_widths=None,
-                 include_future_work=True, include_future_critical=True):
+                 include_future_work=True, include_future_critical=True,
+                 include_future_credit=True):
         self.model = dict(DEFAULT_MODEL)
         self.model.update(model or {})
         self.records = list(self.model.get('records', []))
@@ -45,6 +46,7 @@ class StageForecaster:
                               for item in (masked_widths or ())}
         self.include_future_work = bool(include_future_work)
         self.include_future_critical = bool(include_future_critical)
+        self.include_future_credit = bool(include_future_credit)
         self.k = int(self.model['neighbors'])
         self.prefill_unit = float(self.model['prefill_tokens_per_decode_unit'])
         self.gap_units = float(self.model['interstage_gap_decode_units'])
@@ -90,7 +92,7 @@ class StageForecaster:
         return value
 
     def fork(self, *, masked_widths=None, include_future_work=None,
-             include_future_critical=None):
+             include_future_critical=None, include_future_credit=None):
         value = type(self)(
             self.model,
             future_cache_capacity=self.future_cache_capacity,
@@ -104,6 +106,9 @@ class StageForecaster:
             include_future_critical=(
                 self.include_future_critical if include_future_critical is None
                 else include_future_critical),
+            include_future_credit=(
+                self.include_future_credit if include_future_credit is None
+                else include_future_credit),
         )
         value.fit_path = self.fit_path
         value.fit_sha256 = self.fit_sha256
@@ -280,7 +285,7 @@ class StageForecaster:
             critical_units.append(
                 self.factor * (critical_now + (future_critical if self.include_future_critical else 0.0)) +
                 self.guard_units)
-            credits.append(credit + future_credit)
+            credits.append(credit + (future_credit if self.include_future_credit else 0.0))
         mean_work = max(1., sum(work) / len(work))
         return (
             tuple(critical_units),

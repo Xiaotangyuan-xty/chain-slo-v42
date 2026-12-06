@@ -66,7 +66,7 @@ def verify_engine_config(work, config, fit_sha256, *, server_pid=None):
     return dict(effective=row, sha256=digest)
 
 
-def tuning_telemetry(work, config):
+def tuning_telemetry(work, config, *, require_saturation=True):
     start, _ = read_json(work / "http" / "START.json")
     samples, full_samples, waits = [], [], []
     counts = Counter()
@@ -85,12 +85,16 @@ def tuning_telemetry(work, config):
             counts[row["path"] + "_preempted_requests"] += 1
             if row["reason"] is not None:
                 counts["proactive_" + row["reason"]] += 1
-    need(samples and full_samples, "missing saturated scheduling samples")
+    need(samples and (full_samples or not require_saturation), "missing scheduling samples")
     need(not config["zombie_only"] or not counts["proactive_forecast_positive"],
          "zombie-only displaced a healthy request")
-    need(bool(counts["fast_samples"]) == config["full_batch_fast"], "unexpected fast-path use")
+    need(config["full_batch_fast"] or not counts["fast_samples"], "unexpected fast-path use")
+    if require_saturation and config["full_batch_fast"]:
+        need(counts["fast_samples"], "fast path did not run in the saturated window")
 
     def quantiles(values):
+        if not values:
+            return None
         ordered = sorted(values)
         return dict(count=len(values), p50=ordered[len(values) // 2],
                     p95=ordered[min(len(values) - 1, int(len(values) * .95))],
@@ -135,6 +139,32 @@ def idle(args):
     uuid, memory = (s.strip() for s in nv(args.gpu, "--query-gpu=uuid,memory.used").split(","))
     need(uuid == args.gpu_uuid and int(memory) == 0 and not pids(args.gpu),
          f"GPU{args.gpu} is not idle or does not match its authorized UUID")
+
+
+def wait_owned_release(args, work, server_pgid, timeout=45):
+    """Separate completed-arm cleanup from the next arm's strict idle check."""
+    until = time.monotonic() + timeout
+    while True:
+        uuid, memory = (field.strip() for field in nv(args.gpu, "--query-gpu=uuid,memory.used").split(","))
+        need(uuid == args.gpu_uuid, "GPU identity changed after replay")
+        live = {}
+        for pid in pids(args.gpu):
+            try:
+                live[pid] = os.getpgid(pid)
+            except ProcessLookupError:
+                continue
+        own = [pid for pid, pgid in live.items() if pgid == server_pgid]
+        free = not live and int(memory) == 0
+        expired = time.monotonic() >= until
+        if not own and (free or live or expired):
+            dump(work / "GPU_RELEASE.json", dict(
+                owned_compute_released=True, idle_for_next_arm=free,
+                registered_server_pgid=server_pgid, gpu_uuid=uuid, memory_mib=int(memory),
+                foreign_compute_pids=sorted(live),
+            ))
+            return
+        need(not expired, "owned GPU compute processes did not release after shutdown")
+        time.sleep(0.5)
 
 
 def wait_run(process, timeout, ownership=None):
@@ -238,13 +268,20 @@ def launch_with_ipc(args, arm, ipc_dir):
     url = f"http://127.0.0.1:{port}"
     sched = ("ours1.v1_replay.ReplayScheduler" if arm == "native" else
              "ours1.v1_scheduler.ChainScheduler")
+    auto_kv = getattr(args, "auto_kv", False)
+    memory = args.memory
+    if memory is None and not auto_kv:
+        memory = 0.72  # Preserve the historical profile for existing launch modes.
+    memory_args = [] if memory is None else ["--gpu-memory-utilization", str(memory)]
     argv = [str(Path(sys.executable).with_name("vllm")), "serve", str(args.model),
             "--served-model-name", "ours1-replay", "--host", "127.0.0.1", "--port", str(port),
-            "--dtype", "bfloat16", "--enforce-eager", "--attention-backend", "FLASH_ATTN",
+            "--dtype", "bfloat16", "--attention-backend", "FLASH_ATTN",
             "--tensor-parallel-size", "1", "--max-model-len", "8192", "--generation-config", "vllm",
             "--max-num-seqs", str(args.slots), "--max-num-batched-tokens", "2048",
-            "--gpu-memory-utilization", str(args.memory), "--no-async-scheduling",
+            *memory_args, "--no-async-scheduling",
             "--no-enable-prefix-caching", "--scheduler-cls", sched]
+    if not getattr(args, "engine_default_execution", False):
+        argv.insert(argv.index("--attention-backend"), "--enforce-eager")
     if args.kv_cache_bytes is not None:
         argv += ["--kv-cache-memory-bytes", str(args.kv_cache_bytes)]
     config = dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
@@ -253,6 +290,8 @@ def launch_with_ipc(args, arm, ipc_dir):
                   proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1" and ablation != "no_preemption")
     if ablation is not None:
         config["ablation"] = ablation
+    if auto_kv:
+        config["kv_sizing"] = dict(mode="native_auto", device_memory_fraction=memory)
     if tuning is not None:
         config.update(tuning=tuning, zombie_only=tuning in ("zombie", "zombie_fast"),
                       full_batch_fast=tuning in ("fast", "zombie_fast"))
@@ -263,7 +302,7 @@ def launch_with_ipc(args, arm, ipc_dir):
                                   start_new_session=True)
         client = None
         try:
-            end = time.monotonic() + 240
+            end = time.monotonic() + (600 if getattr(args, "engine_default_execution", False) else 240)
             while True:
                 need(server.poll() is None and time.monotonic() < end, "vLLM failed to become ready")
                 try:
@@ -325,11 +364,7 @@ def launch_with_ipc(args, arm, ipc_dir):
             except subprocess.TimeoutExpired:
                 os.killpg(server.pid, signal.SIGKILL)
                 server.wait(timeout=10)
-            for _ in range(30):
-                if not pids(args.gpu):
-                    break
-                time.sleep(0.5)
-            idle(args)
+            wait_owned_release(args, work, server.pid)
 
 
 def main():
@@ -342,28 +377,46 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--window", type=float)
     ap.add_argument("--slots", type=int, default=32)
+    ap.add_argument("--engine-default-execution", action="store_true",
+                    help="let V1 enable its supported compilation and CUDA graphs")
     ap.add_argument("--reference-programs", type=Path,
                     help="load a frozen Ours1 V1 programs/ snapshot (the reference in pair mode)")
-    ap.add_argument("--single-arm", action="store_true", help="audit one Ours1 arm without a comparator")
+    arm_mode = ap.add_mutually_exclusive_group()
+    arm_mode.add_argument("--single-arm", action="store_true", help="audit one Ours1 arm without a comparator")
+    arm_mode.add_argument("--native-single-arm", action="store_true",
+                          help="audit only upstream FCFS with the exact-length replay hook")
     ap.add_argument("--ablation", help="one registered Ours1 V1 component, or full (single-arm only)")
     ap.add_argument("--ablation-startup-check", action="store_true",
                     help="verify the ablation receipt on GPU without running a replay")
-    ap.add_argument("--tuning", choices=TUNING_MODES, help="run an instrumented GPU2 tuning arm")
+    ap.add_argument("--tuning", choices=TUNING_MODES, help="run an instrumented V1 policy arm")
+    ap.add_argument("--ablation-matrix", action="store_true",
+                    help="allow the GPU0/1/2 bookended ablation comparison without requiring saturation")
     banking = ap.add_mutually_exclusive_group()
     banking.add_argument("--wide-bank", action="store_true", help="opt in to wide-cohort slot banking")
     banking.add_argument("--wide-bank-ablation", action="store_true",
                          help="use the identical Ours1 source with banking off versus on")
-    ap.add_argument("--memory", type=float, default=0.72)
-    ap.add_argument("--kv-cache-bytes", type=int)
+    ap.add_argument("--memory", type=float, help="explicit GPU memory fraction (optional with --auto-kv)")
+    sizing = ap.add_mutually_exclusive_group()
+    sizing.add_argument("--kv-cache-bytes", type=int)
+    sizing.add_argument("--auto-kv", action="store_true",
+                        help="profile KV memory with the engine's native automatic budget")
     ap.add_argument("--preemption", action="store_true", help="enable the guarded Ours1-only recompute policy")
     ap.add_argument("--preemption-probe", action="store_true", help="verify replacement on a two-slot server")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--reverse", action="store_true")
     args = ap.parse_args()
-    if args.tuning is not None and (args.ablation != "full" or args.gpu != 2):
-        ap.error("--tuning requires --ablation full on GPU2")
+    if args.ablation_matrix and (args.gpu not in (0, 1, 2) or not args.single_arm or args.tuning is None):
+        ap.error("--ablation-matrix requires an instrumented Ours1 arm on GPU0, GPU1 or GPU2")
+    if args.tuning is not None:
+        if args.gpu == 1 or args.ablation_matrix:
+            if args.ablation is None or (args.ablation != "full" and args.tuning != "zombie_fast"):
+                ap.error("matrix tuning requires full policy or one ablation of zombie_fast")
+        elif args.gpu != 2 or args.ablation != "full":
+            ap.error("GPU2 tuning requires --ablation full")
     if args.ablation_startup_check and args.ablation is None:
         ap.error("--ablation-startup-check requires --ablation")
+    if args.auto_kv and (not args.single_arm or args.reference_programs or args.tuning is not None):
+        ap.error("--auto-kv is for non-tuning --single-arm runs with local source")
     if args.ablation is not None:
         if not args.single_arm or args.reference_programs or args.wide_bank or not args.preemption:
             ap.error("--ablation requires --single-arm --preemption, local source, and banking off")
@@ -377,9 +430,14 @@ def main():
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
     if args.single_arm and (
         args.smoke or args.preemption_probe or args.reverse or args.wide_bank_ablation
-        or args.kv_cache_bytes is None
+        or (args.kv_cache_bytes is None and not args.auto_kv)
     ):
-        ap.error("--single-arm requires fixed KV bytes and a timed run without pair-only options")
+        ap.error("--single-arm requires a KV sizing mode and a timed run without pair-only options")
+    if args.native_single_arm and (
+        args.reference_programs or args.preemption or args.smoke or args.preemption_probe
+        or args.reverse or args.wide_bank_ablation or args.wide_bank or args.kv_cache_bytes is None
+    ):
+        ap.error("--native-single-arm requires fixed KV bytes and native FCFS only")
     if args.wide_bank_ablation and (
         args.reference_programs or args.smoke or args.preemption_probe or args.kv_cache_bytes is None
     ):
@@ -415,8 +473,8 @@ def main():
         signal.signal(sig, interrupted)
     with open(f"/tmp/xuetianyou_ours1_a40_gpu{args.gpu}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.single_arm:
-            arm = "reference" if args.reference_programs else "ours1"
+        if args.single_arm or args.native_single_arm:
+            arm = "native" if args.native_single_arm else "reference" if args.reference_programs else "ours1"
             expected = program_hashes(args.reference_programs or REPO / "programs")
             engine_config = launch(args, arm)
             work = args.out / arm
@@ -437,18 +495,21 @@ def main():
                                                    kv_capacity_tokens=kv_capacity(work)))
                 return
             result, attempted, finished = audited_trace(work / "http")
-            telemetry = slot_steps(work)
-            need(args.wide_bank or telemetry["bank_model_steps"] == 0,
-                 "disabled wide bank reserved slots")
+            if arm != "native":
+                telemetry = slot_steps(work)
+                need(args.wide_bank or telemetry["bank_model_steps"] == 0,
+                     "disabled wide bank reserved slots")
+                result["wide_bank_slot_steps"] = telemetry
             result.update(arm=arm, runtime=config, kv_capacity_tokens=kv_capacity(work),
                           fit_sha256=fit_sha256,
-                          attempted_inputs=len(attempted), finished_prompt_receipts=len(finished),
-                          wide_bank_slot_steps=telemetry)
+                          attempted_inputs=len(attempted), finished_prompt_receipts=len(finished))
             if engine_config is not None:
                 result["ablation_engine"] = engine_config
             if args.tuning is not None:
                 need(config["tuning"] == args.tuning, "tuning setting changed during replay")
-                result["tuning_telemetry"] = tuning_telemetry(work, config)
+                result["tuning_telemetry"] = tuning_telemetry(
+                    work, config, require_saturation=args.gpu != 1 and not args.ablation_matrix,
+                )
             dump(args.out / "SINGLE.json", result)
             print(json.dumps(dict(gate=result["gate"], source_rate=result["manifest"]["source_rate"],
                                   window_seconds=result["manifest"]["window_seconds"],

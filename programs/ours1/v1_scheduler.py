@@ -14,7 +14,7 @@ from vllm.v1.request import RequestStatus
 
 from .chain_forecast import StageForecaster
 from .decode_clock import DecodeProgressClock
-from .v1_policy import Member, Plan, RequestView, WorkflowPlanner
+from .v1_policy import MASKED_TOPO_50_WIDTHS, Member, Plan, RequestView, WorkflowPlanner
 from .v1_replay import ReplayScheduler
 
 
@@ -58,6 +58,10 @@ class ChainScheduler(ReplayScheduler):
             Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)),
             include_future_work=self._workflow_ablation != "no_future_work",
             include_future_critical=self._workflow_ablation != "no_future_critical",
+            include_future_credit=self._workflow_ablation != "no_future_credit",
+            masked_widths=(
+                MASKED_TOPO_50_WIDTHS if self._workflow_ablation == "masked_topo_50" else None
+            ),
         )
         if not fit.records:
             raise ValueError("Ours1 V1 requires a nonempty frozen FIT bank")

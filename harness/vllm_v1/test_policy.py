@@ -659,6 +659,32 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(result.wide_reserved)
         self.assertIsNone(result.wide_target)
 
+    def test_no_future_credit_omits_only_successor_credit(self):
+        record = {
+            "id": "donor-1",
+            "domain": "bbh",
+            "stages": [
+                {"inputs": [100], "outputs": [40]},
+                {"inputs": [200], "outputs": [60]},
+            ],
+        }
+        full = StageForecaster({"records": [record]})
+        ablated = full.fork(include_future_credit=False)
+        meta = {"chain_domain": "bbh", "stages": 2, "widths": (1, 1),
+                "observed": {}, "neighbor_cache": {}, "generation_caps": (256, 256)}
+        views = [{"member": 0, "declared_input": 100, "prompt": 100,
+                  "prefill_tokens": 100, "generated": 0, "max_tokens": 256}]
+        est_full = full.estimate(meta, 0, views, slack=30.0, token_seconds=0.05)
+        est_no_fc = ablated.estimate(
+            dict(meta, neighbor_cache={}), 0, views, slack=30.0, token_seconds=0.05
+        )
+        self.assertAlmostEqual(est_full["probability"], est_no_fc["probability"])
+        self.assertAlmostEqual(est_full["remaining_work"], est_no_fc["remaining_work"])
+        # Stage 0 credit = 100 + 8*40 = 420; Stage 1 future_credit = 200 + 8*60 = 680.
+        self.assertAlmostEqual(est_full["expected_credited_tokens"], 1100.0)
+        self.assertAlmostEqual(est_no_fc["expected_credited_tokens"], 420.0)
+        self.assertLess(est_no_fc["score"], est_full["score"])
+
 
 if __name__ == "__main__":
     unittest.main()

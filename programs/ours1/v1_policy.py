@@ -14,6 +14,8 @@ from .chain_admission import blocks, select
 ABLATIONS = {
     "no_future_critical": "Omit successor stages from the feasibility critical path.",
     "no_future_work": "Omit successor stages from the remaining-work denominator.",
+    "no_future_credit": "Omit successor stages from the expected credited-token numerator.",
+    "masked_topo_50": "Mask 50% of workflow topologies from the FIT bank to force domain fallback.",
     "unit_reward": "Rank expected timely workflows rather than expected credited tokens.",
     "fixed_decode": "Predict at a fixed 50 ms/decode step rather than measured speed.",
     "no_cohort_packing": "Pack complete submissions member-by-member in normal FIT admission.",
@@ -26,6 +28,15 @@ ABLATIONS = {
     "no_fast_track": "Route ready successors through regular FIT admission.",
     "no_handoff": "Disable the 120 ms slot reservation, retaining fast-track priority.",
 }
+
+# Balanced 5/10 topology mask (2 short, 2 mid, 1 long; preserves 6-stage fallback).
+MASKED_TOPO_50_WIDTHS = (
+    (3, 1),
+    (2, 2, 1),
+    (1, 3, 1, 1),
+    (3, 2, 1, 1),
+    (1, 3, 1, 1, 1, 1),
+)
 
 
 def _index(value):

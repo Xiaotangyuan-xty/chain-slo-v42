@@ -256,6 +256,65 @@ python harness/vllm_v1/replay_http.py compare \
   /path/to/pair/native/http /path/to/pair/ours1/http
 ```
 
+## Official-system comparison on GPU2
+
+`run_official_pair.py` replays the same 0.4, 0.6 and 0.8 workflows for
+1800 seconds per arm on GPU2, using the same model, planned arrivals,
+prompts, declared generation caps, exact output counts, SLOs, and cutoff.
+It compares full systems rather than isolating a scheduler with an
+identical resource budget. Allow each system its own serving configuration
+and record the measured resources in the results.
+
+- Anew: unmodified scheduler and predictor from JITServe `ef3ab0c`, with
+  the official `benchmark_rps.sh` serving flags (128 slots, GMAX 32,
+  penalty 100, chunked prefill, native execution defaults including 8 GiB
+  CPU swap and automatic GPU KV). Use the official QRF assets and the
+  tracking repository's public DeepResearch training file at the path the
+  official server expects. The only benchmark runtime wrappers are an
+  output-stage exact length stop and read-only wire receipts.
+- OursNew: `d145dff`, proactive zombie-only displacement, full-batch
+  fast path, banking off, the tested 32 slots and 134,144 KV tokens. Use
+  V1's default graph/compilation path if compatible, while retaining the
+  synchronous non-speculative constraints of the exact replay scheduler.
+
+Use the shared client timing and audit for timely-chain counts, credit/s
+and first-stage latency. Official Anew policy drops are separately counted
+and receive zero credit; technical errors fail the arm. This is a frozen
+workflow replay with the official serving profile, not a reproduction of
+JITServe's paper workload. The old 1-GiB equal-resource results are a
+separate sensitivity condition, not part of this comparison.
+
+## OursNew ablations on GPU1
+
+`run_gpu1_ablations.py` uses the released OursNew policy, an exclusive GPU1, and one frozen
+0.6-arrivals/s, 1800-second trace. Hold the final OursNew serving profile
+and all other switches constant. Use a fresh full control at both ends
+of the sequence to measure drift, and treat the existing 0.4/0.8 traces
+as confirmation points for the largest effects, not tuning data.
+
+| Area | One change per arm |
+| --- | --- |
+| Forecast and scoring (4) | No future critical path; no future work in density; unit timely reward instead of credited tokens; fixed decode time instead of measured speed |
+| Admission (3) | Member-wise FIT packing, retaining the submission barrier; one-token instead of 50-token KV prediction; no 2x successor score boost |
+| Continuity and planning (5) | No handoff reservation; no fast-track; no standby refill; no standby score floor; no FIT cooldown |
+| Displacement and execution (3) | No proactive displacement; legacy live-victim rules with proactive displacement still on; no full-batch fast path |
+
+Never disable allocator feasibility or the client stage barrier. For
+the two execution variants keep the other validated tuning optimization
+enabled. Record timely roots, credit/s, first-stage latency by width,
+proactive versus native preemptions, and scheduler CPU p50/p95. Wide-bank
+on is a separate trade-off because the full control already turns it off.
+The launcher rejects occupancy or a GPU UUID mismatch. It verifies the
+same serving flags across all 17 arms and saves each variant's comparison
+against both full controls. Incomplete attempts are preserved on retry.
+
+For the three-GPU continuation, `resume_ablation_matrix.py` keeps the
+audited GPU1 arms and records a separate recovery receipt for the completed
+cohort trial that failed only the original post-window teardown check.
+New variants are compared only with full controls on their own physical
+card, not against the original GPU1 scores. The final `SWEEP.json`
+combines all 15 variants and keeps both comparisons when full controls drift.
+
 ## Single-component GPU2 sweep
 
 `run_ablation_sweep.py` waits for the three main-rate audits, then replays

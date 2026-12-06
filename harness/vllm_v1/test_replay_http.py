@@ -6,11 +6,81 @@ import unittest
 from unittest.mock import patch
 
 from first_stage import observations, report_group
-from launch_pair import CONFIG_RECEIPT, launch, slot_steps, verify_engine_config, wide_bank_enabled
-from replay_http import Stream, build_payload, compare, dump, recorded_requests, sha, summarize
+from launch_pair import CONFIG_RECEIPT, launch, slot_steps, verify_engine_config, wait_owned_release, wide_bank_enabled
+from replay_http import AnewStream, Stream, build_payload, compare, dump, recorded_requests, sha, summarize
 
 
 class ReplayTest(unittest.TestCase):
+    def test_autokv_launch_omits_both_manual_memory_settings(self):
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            for auto in (True, False):
+                with self.subTest(auto=auto):
+                    dest = out / str(auto)
+                    dest.mkdir()
+                    args = SimpleNamespace(
+                        out=dest, gpu=2, gpu_uuid="test", model="/model", slots=128,
+                        memory=None, auto_kv=auto, kv_cache_bytes=None if auto else 1024,
+                        preemption=True, smoke=False, preemption_probe=False,
+                        wide_bank_ablation=False, single_arm=True, wide_bank=False,
+                        reference_programs=None, engine_default_execution=True,
+                    )
+
+                    def intercept(argv, **kwargs):
+                        self.assertEqual(argv[argv.index("--max-num-seqs") + 1], "128")
+                        self.assertNotIn("--enforce-eager", argv)
+                        if auto:
+                            self.assertNotIn("--kv-cache-memory-bytes", argv)
+                            self.assertNotIn("--gpu-memory-utilization", argv)
+                        else:
+                            self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "1024")
+                            self.assertEqual(argv[argv.index("--gpu-memory-utilization") + 1], "0.72")
+                        raise RuntimeError("stop before GPU")
+
+                    with patch("launch_pair.idle"), patch("launch_pair.subprocess.Popen", side_effect=intercept):
+                        with self.assertRaisesRegex(RuntimeError, "stop before GPU"):
+                            launch(args, "ours1")
+
+    def test_finished_arm_releases_owned_process_without_requiring_foreign_process_to_exit(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            args = SimpleNamespace(gpu=1, gpu_uuid="test")
+            with patch("launch_pair.nv", return_value="test, 120"), \
+                    patch("launch_pair.pids", side_effect=[{11}, {22}]), \
+                    patch("launch_pair.os.getpgid", side_effect=[100, 200]), \
+                    patch("launch_pair.time.sleep") as wait:
+                wait_owned_release(args, work, 100)
+            wait.assert_called_once()
+            row = json.loads((work / "GPU_RELEASE.json").read_text())
+            self.assertTrue(row["owned_compute_released"])
+            self.assertFalse(row["idle_for_next_arm"])
+            self.assertEqual(row["foreign_compute_pids"], [22])
+
+    def test_official_anew_wire_receipts_fragment_and_stop_without_retokenizing(self):
+        row = dict(target=2, output_tokens=0, first_token=None, finish_reason=None)
+        stream = AnewStream(row)
+        make = lambda count, reason: json.dumps({"replay_receipt": {
+            "prompt_tokens": 3, "prompt_sha256": "frozen-prompt",
+            "output_tokens": count, "reason": reason,
+        }}).encode() + b"\0"
+        first = make(1, None)
+        stream.feed(first[:9], 1.0)
+        self.assertIsNone(row["first_token"])
+        stream.feed(first[9:] + make(2, "length"), 2.0)
+        self.assertTrue(stream.finalize())
+        self.assertEqual((row["first_token"], row["prompt_tokens"], row["output_tokens"]), (2, 3, 2))
+        self.assertEqual(row["prompt_token_sha256"], "frozen-prompt")
+
+    def test_official_anew_abort_never_scores_a_completed_member(self):
+        row = dict(target=2, output_tokens=0, first_token=None, finish_reason=None)
+        stream = AnewStream(row)
+        stream.feed(json.dumps({"replay_receipt": {
+            "prompt_tokens": 3, "prompt_sha256": "frozen-prompt", "output_tokens": 1, "reason": "abort",
+        }}).encode() + b"\0", 1.0)
+        self.assertFalse(stream.finalize())
+        self.assertEqual(row["policy_outcome"], "engine_abort")
+        self.assertNotIn("prompt_tokens", row)
+
     def test_first_stage_wait_uses_last_sibling_and_retains_censored_roots(self):
         a = dict(phase="main", collection_id=1, topology=[3, 1], planned=11, deadline=20,
                  status="COMPLETE", end=18,

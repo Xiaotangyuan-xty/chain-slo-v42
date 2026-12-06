@@ -159,7 +159,42 @@ class Stream:
         self.row["prompt_token_sha256"] = sha(json.dumps(self.prompt, separators=(",", ":")).encode())
 
 
-async def replay(url, model, main, warmup, manifest, out):
+class AnewStream:
+    """Parse the upstream NUL stream with output-only benchmark receipts."""
+
+    def __init__(self, row):
+        self.row = row
+        self.pending = bytearray()
+        self.prompt = None
+
+    def feed(self, chunk, stamp):
+        self.pending.extend(chunk)
+        while (end := self.pending.find(b"\0")) >= 0:
+            event = json.loads(bytes(self.pending[:end]))["replay_receipt"]
+            del self.pending[:end + 1]
+            prompt = event["prompt_tokens"], event["prompt_sha256"]
+            count = event["output_tokens"]
+            need((self.prompt is None or prompt == self.prompt)
+                 and self.row["output_tokens"] <= count <= self.row["target"],
+                 "Anew stream changed its prompt or token counts")
+            self.prompt = prompt
+            if count and self.row["first_token"] is None:
+                self.row["first_token"] = stamp
+            self.row["output_tokens"] = count
+            self.row["finish_reason"] = event["reason"]
+
+    def finalize(self):
+        need(not self.pending and self.prompt is not None, "incomplete or missing Anew receipt")
+        if self.row["finish_reason"] == "abort":
+            self.row["policy_outcome"] = "engine_abort"
+            return False
+        need(self.row["finish_reason"] == "length"
+             and self.row["output_tokens"] == self.row["target"], "Anew did not reach the exact target")
+        self.row["prompt_tokens"], self.row["prompt_token_sha256"] = self.prompt
+        return True
+
+
+async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
     import aiohttp
 
     def now():
@@ -192,22 +227,44 @@ async def replay(url, model, main, warmup, manifest, out):
             roots.append(root)
 
             async def run_member(sid, member, row):
-                payload = build_payload(model, chain, stages, job["domain"], sid, member, deadline_unix)
-                stream = Stream(row)
                 started = now()
                 if started >= cutoff:
                     raise asyncio.CancelledError
                 row["start"] = started
+                if anew_inputs is None:
+                    payload = build_payload(model, chain, stages, job["domain"], sid, member, deadline_unix)
+                    stream = Stream(row)
+                else:
+                    entry = stages[sid][member]
+                    payload = dict(
+                        request_info=dict(
+                            request_type=2, collection_id=cid, stage_id=sid, request_id=member,
+                            deadline=job["received_slo"][2], prompt=entry["prompt"],
+                            input_len=anew_inputs[entry["prompt_sha256"]], output_len=1024,
+                            state=entry.get("state", ""),
+                        ),
+                        slo_constraint=job["received_slo"], num_stages=len(stages),
+                        requests_per_stage=job["stage_widths"], served_time=started - planned,
+                        stream=True, target_output_length=entry["output_tokens"],
+                        sampling_params=dict(temperature=0, top_k=1, seed=42 + member + 100 * sid,
+                                             max_tokens=entry["generation_cap"], ignore_eos=True, n=1),
+                    )
+                    stream = AnewStream(row)
                 async with session.post(url, json=payload) as res:
                     if res.status != 200:
                         body = (await res.content.read(256)).decode(errors="replace")
+                        if anew_inputs is not None and res.status == 503 and "dropped by admission control" in body:
+                            row["policy_outcome"] = "admission_drop"
+                            return
                         raise ValueError(f"HTTP {res.status}: {body}")
-                    async for line in res.content:
+                    chunks = res.content if anew_inputs is None else res.content.iter_any()
+                    async for line in chunks:
                         stamp = now()
                         if stamp >= cutoff:
                             raise asyncio.CancelledError
                         stream.feed(line, stamp)
-                stream.finalize()
+                if stream.finalize() is False:
+                    return
                 row["end"] = now()
 
             try:
@@ -393,6 +450,8 @@ def main():
     run.add_argument("--url", required=True, help="HTTP loopback server origin")
     run.add_argument("--window", type=float)
     run.add_argument("--smoke", action="store_true")
+    run.add_argument("--anew-tokenizer", type=Path,
+                     help="use the official JITServe /generate dialect and this local tokenizer")
     pair = op.add_parser("compare")
     pair.add_argument("native", type=Path)
     pair.add_argument("ours1", type=Path)
@@ -406,9 +465,21 @@ def main():
             or parsed.query or parsed.fragment):
         ap.error("--url must be an HTTP loopback origin")
     plan, warmup, manifest = load(args.study, args.workload, args.window, args.smoke)
+    anew_inputs = None
+    if args.anew_tokenizer is not None:
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(str(args.anew_tokenizer), local_files_only=True)
+        anew_inputs = {}
+        for _, stages in (*plan, *warmup):
+            for stage in stages:
+                for entry in stage:
+                    key = entry["prompt_sha256"]
+                    if key not in anew_inputs:
+                        anew_inputs[key] = len(tokenizer.encode(entry["prompt"]))
     args.out.mkdir(exist_ok=False)
-    result = asyncio.run(replay(args.url.rstrip("/") + "/v1/completions",
-                                args.model, plan, warmup, manifest, args.out))
+    endpoint = "/v1/completions" if anew_inputs is None else "/generate"
+    result = asyncio.run(replay(args.url.rstrip("/") + endpoint, args.model, plan, warmup, manifest,
+                                args.out, anew_inputs=anew_inputs))
     result["roots_sha256"] = sha((args.out / "ROOTS.json").read_bytes())
     result["start_sha256"] = sha((args.out / "START.json").read_bytes())
     dump(args.out / "RESULT.json", result)
