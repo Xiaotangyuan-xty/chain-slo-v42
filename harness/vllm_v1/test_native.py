@@ -531,7 +531,7 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(planner.forecaster.include_future_critical, mode != "no_future_critical")
                 self.assertEqual(planner.forecaster.include_future_credit, mode != "no_future_credit")
                 self.assertEqual(bool(planner.forecaster.masked_widths), mode == "masked_topo_50")
-                self.assertEqual(s._workflow_allow_preemption, mode != "no_preemption")
+                self.assertEqual(s._workflow_allow_preemption, mode not in ("no_preemption", "no_ft_no_preempt"))
                 self.assertEqual(s._workflow_plan_cooldown, 0 if mode == "no_plan_cooldown" else 15)
                 for _ in range(8):
                     s._workflow_decode_clock.observe(0.025, 2, 2)

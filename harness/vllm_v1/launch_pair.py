@@ -287,7 +287,7 @@ def launch_with_ipc(args, arm, ipc_dir):
     config = dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
                   program_sha256=program_hashes(programs),
                   wide_bank=env["OURS1_V1_WIDE_BANK"] == "1" and arm != "native",
-                  proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1" and ablation != "no_preemption")
+                  proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1" and ablation not in ("no_preemption", "no_ft_no_preempt"))
     if ablation is not None:
         config["ablation"] = ablation
     if auto_kv:
@@ -484,7 +484,7 @@ def main():
                  program_hashes(args.reference_programs or REPO / "programs") == expected,
                  "running scheduler snapshot changed")
             need(config["wide_bank"] == args.wide_bank and
-                 config["proactive_preemption"] == (args.preemption and args.ablation != "no_preemption"),
+                 config["proactive_preemption"] == (args.preemption and args.ablation not in ("no_preemption", "no_ft_no_preempt")),
                  "single-arm settings changed")
             if args.ablation is not None:
                 need(config["ablation"] == args.ablation and

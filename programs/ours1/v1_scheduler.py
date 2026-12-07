@@ -86,7 +86,7 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_native_free = 0
         self._workflow_allow_preemption = (
             os.environ.get("OURS1_V1_PREEMPTION", "0") == "1"
-            and self._workflow_ablation != "no_preemption"
+            and self._workflow_ablation not in ("no_preemption", "no_ft_no_preempt")
         )
         self._workflow_plan_cooldown = 0 if self._workflow_ablation == "no_plan_cooldown" else 15
         self._workflow_last_plan_step = -15

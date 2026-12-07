@@ -27,6 +27,7 @@ ABLATIONS = {
     "no_preemption": "Disable proactive workflow displacement, not native preemption.",
     "no_fast_track": "Route ready successors through regular FIT admission.",
     "no_handoff": "Disable the 120 ms slot reservation, retaining fast-track priority.",
+    "no_ft_no_preempt": "Route ready successors through regular FIT and disable proactive displacement, retaining standby refill and cohort packing.",
 }
 
 # Balanced 5/10 topology mask (2 short, 2 mid, 1 long; preserves 6-stage fallback).
@@ -645,12 +646,13 @@ class WorkflowPlanner:
         # The fast-track priority itself is independent of the 120ms reservation.
         fast_track = []
         scores = {}
+        no_fast_track = self.ablation in ("no_fast_track", "no_ft_no_preempt")
         eligible = sorted(
             (r for r in ready if r[1].stage > 0 and r[2].admitted_score is not None
-             and self.ablation != "no_fast_track"),
+             and not no_fast_track),
             key=lambda r: (-r[2].admitted_score, r[2].deadline, r[0]),
         )
-        if self.ablation == "no_fast_track":
+        if no_fast_track:
             # Preserve the inter-stage gap reservation until the successor is
             # ready, then let ordinary FIT arbitrate it against other cohorts.
             for cid, member, chain, _, _ in ready:
