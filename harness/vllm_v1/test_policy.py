@@ -102,7 +102,7 @@ class PolicyTests(unittest.TestCase):
     def test_ablate_handoff_and_fast_track_independently(self):
         for mode in ("no_handoff", "no_fast_track"):
             with self.subTest(mode=mode):
-                self.planner = WorkflowPlanner(self.forecaster, ablation=mode)
+                self.planner = WorkflowPlanner(self.forecaster, ablation=mode, fast_track=True)
                 self.bind("a", member("c", widths=(1, 1)))
                 self.bind("idle", member("other", widths=(1,)))
                 self.planner.record_dispatch("a", 40.0)
@@ -206,6 +206,7 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(unbudgeted[2] - budgeted[2], 8 * 380)
 
     def test_stage_handoff_reserves_then_fast_tracks_whole_cohort(self):
+        self.planner = WorkflowPlanner(self.forecaster, fast_track=True)
         self.bind("a", member("a", widths=(1, 2)))
         self.bind("b", member("b", widths=(1,)))
         plan = self.plan([view("a", prompt=40), view("b")], slots=1)
@@ -362,7 +363,7 @@ class PolicyTests(unittest.TestCase):
                 g = super().estimate(meta, stage, views, slack, token_seconds)
                 return dict(g, probability=0.0, score=0.0) if stage == 1 else g
 
-        self.planner = WorkflowPlanner(CurrentFit())
+        self.planner = WorkflowPlanner(CurrentFit(), fast_track=True)
         self.bind("s0", member("follow", widths=(1, 2)))
         self.planner.record_dispatch("s0", 80)
         self.planner.finish("s0", succeeded=True, prompt=32, generated=8, now=NOW)
@@ -430,6 +431,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(idle_plan.visible, ("infeas",))
 
     def test_fast_track_decoupled_from_handoff_ttl_for_expanding_stage(self):
+        self.planner = WorkflowPlanner(self.forecaster, fast_track=True)
         self.bind("a0", member("exp_chain", stage=0, widths=(1, 3, 1)))
         self.bind("b0", member("other", stage=0, widths=(1,)))
         first = self.plan([view("a0", prompt=60), view("b0", prompt=40)], slots=1)
@@ -528,6 +530,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(move.dropped)
 
     def test_expanding_successor_can_spend_own_handoff_but_not_anothers(self):
+        self.planner = WorkflowPlanner(self.forecaster, fast_track=True)
         for cid in ("expanding", "other"):
             self.bind(f"{cid}0", member(cid, widths=(1, 3)))
             self.planner.record_dispatch(f"{cid}0", 40)
@@ -684,6 +687,16 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(est_full["expected_credited_tokens"], 1100.0)
         self.assertAlmostEqual(est_no_fc["expected_credited_tokens"], 420.0)
         self.assertLess(est_no_fc["score"], est_full["score"])
+
+    def test_default_planner_routes_successors_through_fit_without_fast_track(self):
+        self.assertFalse(self.planner.fast_track)
+        self.bind("a0", member("c", widths=(1, 1)))
+        self.planner.record_dispatch("a0", 50.0)
+        self.planner.finish("a0", succeeded=True, prompt=32, generated=8, now=NOW)
+        self.bind("a1", member("c", widths=(1, 1), stage=1))
+        plan = self.plan([view("a1")], slots=1, now=NOW + 0.02)
+        self.assertEqual(plan.visible, ("a1",))
+        self.assertEqual(plan.fast_track, ())
 
 
 if __name__ == "__main__":

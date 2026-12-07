@@ -40,6 +40,9 @@ MASKED_TOPO_50_WIDTHS = (
 )
 
 
+DEFAULT_FAST_TRACK = False
+
+
 def _index(value):
     return type(value) is int and value >= 0
 
@@ -184,12 +187,13 @@ class WorkflowPlanner:
 
     def __init__(self, forecaster, handoff_seconds=0.12, prune_grace_seconds=3600.0,
                  wide_hold_seconds=2.0, wide_wait_seconds=1.0, ablation="full",
-                 zombie_only=False):
+                 zombie_only=False, fast_track=DEFAULT_FAST_TRACK):
         if ablation != "full" and ablation not in ABLATIONS:
             raise ValueError(f"Unknown Ours1 V1 ablation: {ablation!r}")
         self.forecaster = forecaster
         self.ablation = ablation
         self.zombie_only = zombie_only
+        self.fast_track = bool(fast_track) and ablation not in ("no_fast_track", "no_ft_no_preempt")
         self.handoff_seconds = 0.0 if ablation == "no_handoff" else handoff_seconds
         self.kv_horizon = 1 if ablation == "no_kv_lookahead" else 50
         self.successor_boost = 1.0 if ablation == "no_successor_boost" else 2.0
@@ -646,7 +650,7 @@ class WorkflowPlanner:
         # The fast-track priority itself is independent of the 120ms reservation.
         fast_track = []
         scores = {}
-        no_fast_track = self.ablation in ("no_fast_track", "no_ft_no_preempt")
+        no_fast_track = not self.fast_track
         eligible = sorted(
             (r for r in ready if r[1].stage > 0 and r[2].admitted_score is not None
              and not no_fast_track),

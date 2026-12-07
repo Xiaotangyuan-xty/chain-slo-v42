@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_FIT = Path(__file__).resolve().parents[2] / "assets" / "OURS1_FIT_MODEL.json"
 DEFAULT_ZOMBIE_ONLY = True
 DEFAULT_FULL_BATCH_FAST = True
+DEFAULT_FAST_TRACK = False
+DEFAULT_PROACTIVE_PREEMPTION = False
 
 
 class ChainScheduler(ReplayScheduler):
@@ -77,15 +79,18 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_full_batch_fast = (
             DEFAULT_FULL_BATCH_FAST if tuning is None else tuning in ("fast", "zombie_fast")
         )
+        fast_track_env = os.environ.get("OURS1_V1_FAST_TRACK", "1" if DEFAULT_FAST_TRACK else "0")
+        if fast_track_env not in ("0", "1"):
+            raise ValueError("OURS1_V1_FAST_TRACK must be 0 or 1")
         self.workflow_planner = WorkflowPlanner(
             fit, wide_hold_seconds=2.0 if wide_bank == "1" else 0.0, ablation=self._workflow_ablation,
-            zombie_only=zombie_only,
+            zombie_only=zombie_only, fast_track=fast_track_env == "1",
         )
         self._workflow_plan = Plan(())
         self._workflow_signature = None
         self._workflow_native_free = 0
         self._workflow_allow_preemption = (
-            os.environ.get("OURS1_V1_PREEMPTION", "0") == "1"
+            os.environ.get("OURS1_V1_PREEMPTION", "1" if DEFAULT_PROACTIVE_PREEMPTION else "0") == "1"
             and self._workflow_ablation not in ("no_preemption", "no_ft_no_preempt")
         )
         self._workflow_plan_cooldown = 0 if self._workflow_ablation == "no_plan_cooldown" else 15

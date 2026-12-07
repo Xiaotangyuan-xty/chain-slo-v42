@@ -418,8 +418,8 @@ def main():
     if args.auto_kv and (not args.single_arm or args.reference_programs or args.tuning is not None):
         ap.error("--auto-kv is for non-tuning --single-arm runs with local source")
     if args.ablation is not None:
-        if not args.single_arm or args.reference_programs or args.wide_bank or not args.preemption:
-            ap.error("--ablation requires --single-arm --preemption, local source, and banking off")
+        if not args.single_arm or args.reference_programs or args.wide_bank:
+            ap.error("--ablation requires --single-arm, local source, and banking off")
         # Append rather than prepend: absolute ours1.* is unique, while the
         # launcher's local replay imports must continue resolving here.
         sys.path.append(str(REPO / "programs"))

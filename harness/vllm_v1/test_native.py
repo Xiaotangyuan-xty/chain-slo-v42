@@ -495,19 +495,25 @@ class NativeTests(unittest.TestCase):
             on = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
             self.assertEqual(on.workflow_planner.wide_hold_seconds, 2)
 
-    def test_release_defaults_match_the_audited_zombie_fast_arm(self):
+    def test_release_defaults_match_the_audited_atc_final_arm(self):
         from ours1.v1_scheduler import ChainScheduler
 
-        with patch.dict(os.environ, {"OURS1_V1_WIDE_BANK": "0", "OURS1_V1_PREEMPTION": "1"}):
+        with patch.dict(os.environ, {"OURS1_V1_WIDE_BANK": "0"}):
             os.environ.pop("OURS1_V1_TUNING", None)
+            os.environ.pop("OURS1_V1_PREEMPTION", None)
+            os.environ.pop("OURS1_V1_FAST_TRACK", None)
+            os.environ.pop("OURS1_V1_ABLATION", None)
             default = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
             os.environ["OURS1_V1_TUNING"] = "zombie_fast"
+            os.environ["OURS1_V1_ABLATION"] = "no_ft_no_preempt"
             winner = ChainScheduler(self.cfg, self.cache, self.structured, block_size=16)
         for s in (default, winner):
+            self.assertFalse(s.workflow_planner.fast_track)
+            self.assertFalse(s._workflow_allow_preemption)
             self.assertTrue(s.workflow_planner.zombie_only)
             self.assertTrue(s._workflow_full_batch_fast)
-            self.assertTrue(s._workflow_allow_preemption)
             self.assertEqual(s.workflow_planner.wide_hold_seconds, 0)
+            self.assertAlmostEqual(s.workflow_planner.handoff_seconds, 0.12)
         self.assertFalse(self.scheduler.workflow_planner.zombie_only)
         self.assertFalse(self.scheduler._workflow_full_batch_fast)
 
