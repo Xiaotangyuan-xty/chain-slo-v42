@@ -471,7 +471,7 @@ def main():
 
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupted)
-    with open(f"/tmp/xuetianyou_ours1_a40_gpu{args.gpu}.lock", "a") as lock:
+    with open(f"/tmp/xty_ours1_{args.gpu_uuid}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.single_arm or args.native_single_arm:
             arm = "native" if args.native_single_arm else "reference" if args.reference_programs else "ours1"
