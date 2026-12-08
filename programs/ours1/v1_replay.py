@@ -10,6 +10,7 @@ from vllm.v1.core.sched.scheduler import Scheduler
 
 
 VLLM_VERSION = "0.34.0"
+SUPPORTED_VLLM_VERSIONS = ("0.34.0", "0.32.0", "0.32.0+cu129")
 TARGET_KEY = "ours1_replay_target"
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,8 @@ class ReplayScheduler(Scheduler):
     """
 
     def __init__(self, vllm_config, *args, **kwargs):
-        if version("vllm") != VLLM_VERSION:
-            raise RuntimeError(f"Frozen replay requires vLLM {VLLM_VERSION}")
+        if version("vllm") not in SUPPORTED_VLLM_VERSIONS:
+            raise RuntimeError(f"Frozen replay requires vLLM in {SUPPORTED_VLLM_VERSIONS}, got {version('vllm')}")
         if (
             vllm_config.scheduler_config.async_scheduling is not False
             or vllm_config.speculative_config is not None

@@ -50,13 +50,19 @@ class NativeTests(unittest.TestCase):
         params = SamplingParams(max_tokens=1, extra_args={"ours1": json.dumps(fields)} if metadata else None)
         return Request(rid, [10, 11, 12], params, None)
 
-    def finish_step(self, step):
+    @staticmethod
+    def _runner_output(ids, sampled_token_ids):
+        import inspect
         from vllm.v1.outputs import ModelRunnerOutput
 
+        kwargs = dict(req_ids=ids, sampled_token_ids=sampled_token_ids)
+        if "req_id_to_index" in inspect.signature(ModelRunnerOutput).parameters:
+            kwargs["req_id_to_index"] = {rid: i for i, rid in enumerate(ids)}
+        return ModelRunnerOutput(**kwargs)
+
+    def finish_step(self, step):
         ids = list(step.num_scheduled_tokens)
-        self.scheduler.update_from_output(step, ModelRunnerOutput(
-            req_ids=ids, sampled_token_ids=[[20] for _ in ids],
-        ))
+        self.scheduler.update_from_output(step, self._runner_output(ids, [[20] for _ in ids]))
 
     def test_native_cohort_barrier_and_cleanup(self):
         s = self.scheduler
@@ -124,8 +130,8 @@ class NativeTests(unittest.TestCase):
             self.assertGreater(step.num_scheduled_tokens["prefill"], 1)
             self.assertTrue(all(step.num_scheduled_tokens[str(i)] == 1 for i in range(4)))
             ids = list(reversed(step.num_scheduled_tokens))
-            s.update_from_output(step, ModelRunnerOutput(
-                req_ids=ids, sampled_token_ids=[[] if rid == "3" else [20] for rid in ids],
+            s.update_from_output(step, self._runner_output(
+                ids, [[] if rid == "3" else [20] for rid in ids],
             ))
             self.assertEqual(observe.call_args.args[1:], (4, 3))
 
@@ -147,8 +153,8 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual(request.max_tokens, 16)
                     step = scheduler.schedule()
                     self.assertIn("frozen", step.num_scheduled_tokens)
-                    scheduler.update_from_output(step, ModelRunnerOutput(
-                        req_ids=["frozen"], sampled_token_ids=[[20]],
+                    scheduler.update_from_output(step, self._runner_output(
+                        ["frozen"], [[20]],
                     ))
                     self.assertEqual(request.max_tokens, 16)
                     self.assertEqual(params.max_tokens, 16)
