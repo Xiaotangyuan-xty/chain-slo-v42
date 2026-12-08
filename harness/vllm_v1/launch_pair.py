@@ -137,7 +137,7 @@ def pids(gpu):
 
 def idle(args):
     uuid, memory = (s.strip() for s in nv(args.gpu, "--query-gpu=uuid,memory.used").split(","))
-    need(uuid == args.gpu_uuid and int(memory) == 0 and not pids(args.gpu),
+    need(uuid == args.gpu_uuid and int(memory) <= 16 and not pids(args.gpu),
          f"GPU{args.gpu} is not idle or does not match its authorized UUID")
 
 
@@ -154,7 +154,7 @@ def wait_owned_release(args, work, server_pgid, timeout=45):
             except ProcessLookupError:
                 continue
         own = [pid for pid, pgid in live.items() if pgid == server_pgid]
-        free = not live and int(memory) == 0
+        free = not live and int(memory) <= 16
         expired = time.monotonic() >= until
         if not own and (free or live or expired):
             dump(work / "GPU_RELEASE.json", dict(
