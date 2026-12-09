@@ -1,7 +1,9 @@
 """Ours1 admission scheduler for the pinned vLLM 0.34.0 V1 backend."""
 
+from collections import OrderedDict
 from dataclasses import replace
 import hashlib
+import heapq
 import json
 import logging
 import os
@@ -110,6 +112,9 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_tuning_trace = Path(tuning_trace).open("x", buffering=1) if tuning_trace else None
         self._workflow_proactive_reasons = {}
         self._workflow_full_ineligible = None
+        self._workflow_live_waiting = {}
+        self._workflow_ordinary_waiting = OrderedDict()
+        self._workflow_expiry_heap = []
         logger.info("Ours1 V1 scheduler: %d frozen FIT records, sha256=%s",
                     fit.active_fit_record_count, fit.fit_sha256)
         receipt = os.environ.get("OURS1_V1_CONFIG_RECEIPT")
@@ -140,7 +145,64 @@ class ChainScheduler(ReplayScheduler):
             return 0.05
         return self._workflow_decode_clock.estimate()
 
+    def _index_waiting_request(self, request, *, now=None, prepend=False):
+        rid = request.request_id
+        entry = self.workflow_planner.bindings.get(rid)
+        if entry is None:
+            self._workflow_ordinary_waiting[rid] = request
+            if prepend:
+                self._workflow_ordinary_waiting.move_to_end(rid, last=False)
+            return
+        _, chain = entry
+        stamp = time.monotonic() if now is None else now
+        if not chain.failed and chain.deadline > stamp:
+            self._workflow_live_waiting[rid] = request
+            heapq.heappush(self._workflow_expiry_heap, (chain.deadline, rid))
+
+    def _drop_indexed_waiting(self, rid):
+        self._workflow_live_waiting.pop(rid, None)
+        self._workflow_ordinary_waiting.pop(rid, None)
+
+    def _active_waiting_snapshot(self, now):
+        """Return unexpired workflow + ordinary waiting requests in O(active)."""
+        heap = self._workflow_expiry_heap
+        bindings = self.workflow_planner.bindings
+        live = self._workflow_live_waiting
+        while heap and heap[0][0] <= now:
+            _, rid = heapq.heappop(heap)
+            if rid in live:
+                entry = bindings.get(rid)
+                if entry is None or entry[1].failed or entry[1].deadline <= now:
+                    live.pop(rid, None)
+        active = []
+        requests = self.requests
+        if self._workflow_ordinary_waiting:
+            stale_ord = []
+            for rid, req in self._workflow_ordinary_waiting.items():
+                if requests.get(rid) is not req or req.is_finished() or req.status == RequestStatus.RUNNING:
+                    stale_ord.append(rid)
+                else:
+                    active.append(req)
+            for rid in stale_ord:
+                self._workflow_ordinary_waiting.pop(rid, None)
+        if live:
+            stale_live = []
+            for rid, req in live.items():
+                entry = bindings.get(rid)
+                if (
+                    entry is None or entry[1].failed or entry[1].deadline <= now
+                    or requests.get(rid) is not req or req.is_finished()
+                    or req.status == RequestStatus.RUNNING
+                ):
+                    stale_live.append(rid)
+                else:
+                    active.append(req)
+            for rid in stale_live:
+                live.pop(rid, None)
+        return active, tuple(r.request_id for r in active)
+
     def add_request(self, request):
+        now = time.monotonic()
         params = request.sampling_params
         extra = (params.extra_args or {}) if params is not None else {}
         if "ours1" in extra:
@@ -153,7 +215,7 @@ class ChainScheduler(ReplayScheduler):
                 if member.generation_caps and member.generation_caps[member.stage] != request.max_tokens:
                     raise ValueError("current stage cap does not match max_tokens")
                 self.workflow_planner.register(
-                    request.request_id, member, now=time.monotonic(), wall_now=time.time()
+                    request.request_id, member, now=now, wall_now=time.time()
                 )
                 self._audit("bind", request_id=request.request_id, chain_id=member.chain_id,
                             stage=member.stage, member=member.member, widths=member.widths)
@@ -166,6 +228,7 @@ class ChainScheduler(ReplayScheduler):
                     logger.warning("Ignoring invalid Ours1 metadata: %s", error)
                 self._audit("invalid_metadata", request_id=request.request_id, reason=error)
         super().add_request(request)
+        self._index_waiting_request(request, now=now, prepend=False)
 
     @staticmethod
     def _workflow_view(request):
@@ -183,6 +246,13 @@ class ChainScheduler(ReplayScheduler):
         lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
         return reclaimable, max(0, lookahead - len(unique))
 
+    def _workflow_kv_growth(self, view):
+        """Fast O(1) upcoming KV growth for single-group dense FullAttention."""
+        groups = self.kv_cache_manager.get_blocks(view.request_id).blocks
+        allocated = len(groups[0]) if groups else 0
+        lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
+        return max(0, lookahead - allocated)
+
     def _preempt_request(self, request, timestamp, drop_stale_output=False):
         trace = self._workflow_tuning_trace
         if trace is not None:
@@ -195,7 +265,9 @@ class ChainScheduler(ReplayScheduler):
                                   chain=member.chain_id if member else None,
                                   stage=member.stage if member else None,
                                   generated=request.num_output_tokens)), file=trace)
-        return super()._preempt_request(request, timestamp, drop_stale_output)
+        result = super()._preempt_request(request, timestamp, drop_stale_output)
+        self._index_waiting_request(request, now=timestamp, prepend=True)
+        return result
 
     def _workflow_displace(self, waiting, running, native_free, now, token_seconds):
         """Use V1's native preemption path, with no same-step victim resume."""
@@ -284,29 +356,50 @@ class ChainScheduler(ReplayScheduler):
             # appendleft reverses iteration; preserve native reinsert order.
             self.waiting.prepend_requests(reversed(inserted))
 
-    def _schedule_visible_waiting(self, waiting, waiting_ids, throttle_prefills):
-        if self._workflow_plan.visible == waiting_ids:
-            return super().schedule(throttle_prefills)
-        by_id = {r.request_id: r for r in waiting}
-        visible = self._workflow_plan.visible
-        hidden = set(waiting_ids) - set(visible)
-        self.waiting.clear()
-        self.waiting.extend(by_id[rid] for rid in visible)
+    def _schedule_visible_waiting(self, throttle_prefills):
+        plan = self._workflow_plan
+        if plan.drain_all:
+            output = super().schedule(throttle_prefills)
+            for req in output.scheduled_new_reqs:
+                self._drop_indexed_waiting(req.req_id)
+            for rid in output.scheduled_cached_reqs.req_ids:
+                self._drop_indexed_waiting(rid)
+            return output
+        visible = plan.visible
+        if not visible:
+            return self._schedule_hidden_waiting(throttle_prefills)
+        visible_reqs = []
+        live = self._workflow_live_waiting
+        ordinary = self._workflow_ordinary_waiting
+        requests = self.requests
+        for rid in visible:
+            req = live.get(rid) or ordinary.get(rid) or requests.get(rid)
+            if req is not None and not req.is_finished():
+                visible_reqs.append(req)
+        if not visible_reqs:
+            return self._schedule_hidden_waiting(throttle_prefills)
+        visible_set = {r.request_id for r in visible_reqs}
+        saved = self.waiting
+        temp = type(saved)()
+        temp.extend(visible_reqs)
+        self.waiting = temp
         try:
             return super().schedule(throttle_prefills)
         finally:
-            # Preserve native reinserts (e.g. preemptions) and restore
-            # only requests still in the ordinary WAITING queue.
-            remaining = {r.request_id for r in self.waiting}
-            inserted = [r for r in self.waiting if r.request_id not in by_id]
-            self.waiting.clear()
-            self.waiting.extend(inserted)
-            self.waiting.extend(
-                r for r in waiting if r.request_id in remaining or (
-                    r.request_id in hidden
-                    and self.requests.get(r.request_id) is r and not r.is_finished()
-                )
-            )
+            cur, self.waiting = self.waiting, saved
+            remaining = {r.request_id for r in cur}
+            inserted = [r for r in cur if r.request_id not in visible_set]
+            for req in visible_reqs:
+                if req.request_id not in remaining:
+                    try:
+                        saved.remove(req)
+                    except ValueError:
+                        pass
+                    self._drop_indexed_waiting(req.request_id)
+            if inserted:
+                saved.prepend_requests(reversed(inserted))
+                for req in reversed(inserted):
+                    self._index_waiting_request(req, prepend=True)
 
     def schedule(self, throttle_prefills=False):
         step_start = time.monotonic()
@@ -329,16 +422,22 @@ class ChainScheduler(ReplayScheduler):
         fast_step = False
         if not planned_waiting:
             output = super().schedule(throttle_prefills)
+            if self._workflow_ordinary_waiting:
+                for req in output.scheduled_new_reqs:
+                    self._drop_indexed_waiting(req.req_id)
+                for rid in output.scheduled_cached_reqs.req_ids:
+                    self._drop_indexed_waiting(rid)
         elif slots == 0 and self._workflow_full_batch_fast:
             self._workflow_plan = Plan(())
             if can_displace:
                 marker = (self.workflow_planner.epoch, len(self.waiting),
                           tuple(r.request_id for r in running))
                 if marker != self._workflow_full_ineligible:
-                    if self.workflow_planner.has_ready_workflow(self.waiting, running, step_start):
+                    active_waiting, _ = self._active_waiting_snapshot(step_start)
+                    if self.workflow_planner.has_ready_workflow(active_waiting, running, step_start):
                         self._workflow_full_ineligible = None
                         self._workflow_displace(
-                            self.waiting, running, self.kv_cache_manager.block_pool.get_num_free_blocks(),
+                            active_waiting, running, self.kv_cache_manager.block_pool.get_num_free_blocks(),
                             step_start, self._workflow_token_seconds(),
                         )
                     else:
@@ -349,36 +448,31 @@ class ChainScheduler(ReplayScheduler):
                 output = self._schedule_hidden_waiting(throttle_prefills)
                 fast_step = True
             else:
-                waiting = tuple(self.waiting)
-                output = self._schedule_visible_waiting(
-                    waiting, tuple(r.request_id for r in waiting), throttle_prefills,
-                )
+                output = self._schedule_visible_waiting(throttle_prefills)
             if output.preempted_req_ids or output.scheduled_new_reqs:
                 self._workflow_full_ineligible = None
         else:
             self._workflow_full_ineligible = None
-            waiting = tuple(self.waiting)
-            waiting_ids = tuple(r.request_id for r in waiting)
             now = step_start
+            active_waiting, active_ids = self._active_waiting_snapshot(now)
             native_free = self.kv_cache_manager.block_pool.get_num_free_blocks()
             seconds = self._workflow_token_seconds()
             if slots == 0:
                 # Preserve standby across full-batch arrivals and avoid scanning
                 # the entire waiting queue on every step when no slot is free.
                 self._workflow_plan = Plan(())
-                if can_displace and self.workflow_planner.has_ready_workflow(waiting, running, now):
-                    self._workflow_displace(waiting, running, native_free, now, seconds)
-                    waiting = tuple(self.waiting)
-                    waiting_ids = tuple(r.request_id for r in waiting)
+                if can_displace and self.workflow_planner.has_ready_workflow(active_waiting, running, now):
+                    self._workflow_displace(active_waiting, running, native_free, now, seconds)
+                    active_waiting, active_ids = self._active_waiting_snapshot(now)
             else:
-                signature = (waiting_ids, tuple(r.request_id for r in running),
+                signature = (active_ids, tuple(r.request_id for r in running),
                              slots, self.workflow_planner.epoch)
                 cooldown_ready = (
                     self.current_step - self._workflow_last_plan_step >= self._workflow_plan_cooldown
                 )
                 has_unplanned_arrival = (
                     self._workflow_last_planned_waiting is None
-                    or not set(waiting_ids).issubset(self._workflow_last_planned_waiting)
+                    or not set(active_ids).issubset(self._workflow_last_planned_waiting)
                 )
                 kv_trigger = (
                     self._workflow_plan.kv_deferred and native_free > self._workflow_native_free
@@ -399,7 +493,7 @@ class ChainScheduler(ReplayScheduler):
                     running_views = [self._workflow_view(r) for r in running]
                     # Native KV is already allocated for the running set. Charge
                     # only its upcoming growth against the unallocated pool.
-                    growth = sum(self._workflow_kv_usage(r)[1] for r in running_views)
+                    growth = sum(self._workflow_kv_growth(r) for r in running_views)
                     fit_stats = self.workflow_planner.forecaster.stats
                     before = fit_stats["estimate_calls"]
                     empty_trigger = not running
@@ -415,7 +509,7 @@ class ChainScheduler(ReplayScheduler):
                     )
                     reuse_standby = (not has_unplanned_arrival) or (not allow_fit)
                     self._workflow_plan = self.workflow_planner.plan(
-                        [self._workflow_view(r) for r in waiting],
+                        [self._workflow_view(r) for r in active_waiting],
                         running_views, slots=slots, free_blocks=max(0, native_free - growth),
                         block_size=self.block_size, now=now, token_seconds=seconds,
                         reuse_standby=reuse_standby, allow_fit=allow_fit,
@@ -424,16 +518,22 @@ class ChainScheduler(ReplayScheduler):
                     self._workflow_native_free = native_free
                     if self._workflow_plan.fit_ran:
                         self._workflow_last_plan_step = self.current_step
-                        self._workflow_last_planned_waiting = frozenset(waiting_ids)
+                        self._workflow_last_planned_waiting = frozenset(active_ids)
                         self._workflow_standby_filtered = self._workflow_plan.standby_filtered
                     elif self._workflow_last_planned_waiting is not None:
                         admitted_now = set(self._workflow_plan.fast_track) | set(self._workflow_plan.standby_refill)
                         if admitted_now:
                             self._workflow_last_planned_waiting = self._workflow_last_planned_waiting | admitted_now
                     if self._workflow_audit is not None:
-                        visible = set(self._workflow_plan.visible)
-                        self._audit("plan", visible=self._workflow_plan.visible,
-                                    hidden=[rid for rid in waiting_ids if rid not in visible],
+                        if self._workflow_plan.drain_all:
+                            audit_visible = tuple(r.request_id for r in self.waiting)
+                            audit_hidden = []
+                        else:
+                            audit_visible = self._workflow_plan.visible
+                            vis_set = set(audit_visible)
+                            audit_hidden = [r.request_id for r in self.waiting if r.request_id not in vis_set]
+                        self._audit("plan", visible=audit_visible,
+                                    hidden=audit_hidden,
                                     fit_estimates=fit_stats["estimate_calls"] - before,
                                     native_free=native_free, running_growth=growth, slots=slots,
                                     fast_track=self._workflow_plan.fast_track,
@@ -442,10 +542,8 @@ class ChainScheduler(ReplayScheduler):
                                     wide_admitted=self._workflow_plan.wide_admitted,
                                     standby_refill=self._workflow_plan.standby_refill)
                 if can_displace and self._workflow_plan.blocked_cohorts:
-                    self._workflow_displace(waiting, running, native_free, now, seconds)
-                    waiting = tuple(self.waiting)
-                    waiting_ids = tuple(r.request_id for r in waiting)
-            output = self._schedule_visible_waiting(waiting, waiting_ids, throttle_prefills)
+                    self._workflow_displace(active_waiting, running, native_free, now, seconds)
+            output = self._schedule_visible_waiting(throttle_prefills)
         trace = self._workflow_tuning_trace
         if trace is not None and self.current_step % 32 == 0:
             scheduled = output.num_scheduled_tokens
@@ -503,17 +601,23 @@ class ChainScheduler(ReplayScheduler):
 
     def _free_request(self, request, delay_free_blocks=False):
         result = super()._free_request(request, delay_free_blocks=delay_free_blocks)
-        bound = request.request_id in self.workflow_planner.bindings
+        rid = request.request_id
+        self._drop_indexed_waiting(rid)
+        entry = self.workflow_planner.bindings.get(rid)
+        bound = entry is not None
         self.workflow_planner.finish(
-            request.request_id,
+            rid,
             succeeded=request.status in (
                 RequestStatus.FINISHED_STOPPED, RequestStatus.FINISHED_LENGTH_CAPPED,
             ),
             prompt=request.num_prompt_tokens, generated=request.num_output_tokens,
             now=time.monotonic(),
         )
-        self._workflow_audit_dispatched.discard(request.request_id)
+        if entry is not None and entry[1].failed:
+            for sibling_rid in entry[1].active.values():
+                self._workflow_live_waiting.pop(sibling_rid, None)
+        self._workflow_audit_dispatched.discard(rid)
         if bound:
-            self._audit("finish", request_id=request.request_id, status=request.status.name,
+            self._audit("finish", request_id=rid, status=request.status.name,
                         output_tokens=request.num_output_tokens)
         return result

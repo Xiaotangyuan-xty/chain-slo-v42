@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+import heapq
 import json
 import math
 import time
@@ -158,6 +159,7 @@ class Plan:
     wide_reserved: int = 0
     wide_target: str | None = None
     wide_admitted: tuple[str, ...] = ()
+    drain_all: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,8 @@ class WorkflowPlanner:
         self.prune_grace_seconds = prune_grace_seconds
         self.chains = {}
         self.bindings = {}
+        self._active_handoffs = set()
+        self._prune_heap = []
         self.epoch = 0
         self.standby = ()
         self.wide_hold_seconds = wide_hold_seconds
@@ -262,6 +266,7 @@ class WorkflowPlanner:
                 chain.admitted_score = score
             if chain.handoff is not None and chain.handoff[0] == member.stage:
                 chain.handoff = None
+                self._active_handoffs.discard(member.chain_id)
                 self.epoch += 1
 
     def finish(self, request_id, *, succeeded, prompt, generated, now=None):
@@ -277,6 +282,7 @@ class WorkflowPlanner:
         else:
             chain.failed = True
             chain.handoff = None
+            self._active_handoffs.discard(member.chain_id)
             chain.admitted_score = None
         last = len(member.widths) - 1
         complete = len(chain.observed.get(last, ())) == member.widths[last]
@@ -285,6 +291,7 @@ class WorkflowPlanner:
             self._end_wide_hold(stamp)
         if chain.deadline <= stamp:
             chain.handoff = None
+            self._active_handoffs.discard(member.chain_id)
             chain.admitted_score = None
         elif (
             succeeded and not chain.failed and member.stage < last
@@ -292,14 +299,21 @@ class WorkflowPlanner:
             and chain.admitted_score is not None and self.handoff_seconds > 0
         ):
             chain.handoff = (member.stage + 1, min(chain.deadline, stamp + self.handoff_seconds))
+            self._active_handoffs.add(member.chain_id)
         if not chain.active and (chain.failed or complete):
             self.chains.pop(member.chain_id, None)
+            self._active_handoffs.discard(member.chain_id)
+        elif not chain.active:
+            heapq.heappush(self._prune_heap, (chain.deadline + self.prune_grace_seconds, member.chain_id))
         self.epoch += 1
 
     def _prune(self, now):
-        for chain_id, chain in list(self.chains.items()):
-            if not chain.active and chain.deadline + self.prune_grace_seconds <= now:
+        while self._prune_heap and self._prune_heap[0][0] <= now:
+            _, chain_id = heapq.heappop(self._prune_heap)
+            chain = self.chains.get(chain_id)
+            if chain is not None and not chain.active and chain.deadline + self.prune_grace_seconds <= now:
                 del self.chains[chain_id]
+                self._active_handoffs.discard(chain_id)
 
     def has_ready_workflow(self, waiting, running, now):
         """Cheap check for whether any complete unexpired waiting cohort exists."""
@@ -577,11 +591,16 @@ class WorkflowPlanner:
                     has_live_running = True
                     refresh_at = min(refresh_at, entry[1].deadline)
 
-        handoffs = {
-            cid: chain for cid, chain in self.chains.items()
-            if not chain.failed and chain.deadline > now
-            and chain.handoff is not None and chain.handoff[1] > now
-        }
+        handoffs = {}
+        for cid in list(self._active_handoffs):
+            chain = self.chains.get(cid)
+            if (
+                chain is None or chain.failed or chain.deadline <= now
+                or chain.handoff is None or chain.handoff[1] <= now
+            ):
+                self._active_handoffs.discard(cid)
+                continue
+            handoffs[cid] = chain
         if handoffs:
             refresh_at = min(refresh_at, min(chain.handoff[1] for chain in handoffs.values()))
 
@@ -591,7 +610,7 @@ class WorkflowPlanner:
             self._wide_candidates = ()
             if not handoffs and not has_live_running:
                 # True drain: no unexpired workflow anywhere in the system.
-                return Plan(tuple(r.request_id for r in waiting), refresh_at)
+                return Plan(tuple(r.request_id for r in waiting), refresh_at, drain_all=True)
             visible = [r.request_id for r in ordinary]
             rem_slots = max(0, slots - len(ordinary))
             held = self._handoff_slots(handoffs, rem_slots)
@@ -663,6 +682,7 @@ class WorkflowPlanner:
                 if chain.handoff is not None and chain.handoff[0] == member.stage:
                     handoffs.pop(cid, None)
                     chain.handoff = None
+                    self._active_handoffs.discard(cid)
         held = self._handoff_slots(handoffs, slots)
         taken = set()
         for cid, member, chain, siblings, need in eligible:
@@ -671,6 +691,7 @@ class WorkflowPlanner:
                 if not viable_now(cid, member, chain, siblings, is_ready=True):
                     held.pop(cid, None)
                     chain.handoff = None
+                    self._active_handoffs.discard(cid)
                     chain.admitted_score = None
                     continue
                 ids = [r.request_id for r in siblings]
