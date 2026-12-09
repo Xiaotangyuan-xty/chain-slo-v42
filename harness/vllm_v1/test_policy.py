@@ -698,6 +698,39 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(plan.visible, ("a1",))
         self.assertEqual(plan.fast_track, ())
 
+    def test_kv_bandwidth_work_penalizes_long_context_decode_hbm_traffic(self):
+        short_rec = {
+            "id": "short-1",
+            "domain": "bbh",
+            "stages": [{"inputs": [500], "outputs": [200]}],
+        }
+        long_rec = {
+            "id": "long-1",
+            "domain": "deepresearch",
+            "stages": [{"inputs": [4000], "outputs": [200]}],
+        }
+        legacy = StageForecaster({"records": [short_rec, long_rec]})
+        kvbw = StageForecaster({"records": [short_rec, long_rec]}, kv_bw_crossover=1000.0)
+        short_meta = {"chain_domain": "bbh", "stages": 1, "widths": (1,),
+                      "observed": {}, "neighbor_cache": {}, "generation_caps": (512,)}
+        long_meta = {"chain_domain": "deepresearch", "stages": 1, "widths": (1,),
+                     "observed": {}, "neighbor_cache": {}, "generation_caps": (512,)}
+        sv = [{"member": 0, "declared_input": 500, "prompt": 500,
+               "prefill_tokens": 500, "generated": 0, "max_tokens": 512}]
+        lv = [{"member": 0, "declared_input": 4000, "prompt": 4000,
+               "prefill_tokens": 4000, "generated": 0, "max_tokens": 512}]
+        # Legacy token-count work over-scores the 4000-token context chain.
+        self.assertGreater(
+            legacy.estimate(dict(long_meta, neighbor_cache={}), 0, lv, 30.0, 0.05)["score"],
+            legacy.estimate(dict(short_meta, neighbor_cache={}), 0, sv, 30.0, 0.05)["score"],
+        )
+        # HBM KV-bandwidth work accounts for 4x+ KV reads per decode token -> short context wins!
+        e_long = kvbw.estimate(dict(long_meta, neighbor_cache={}), 0, lv, 30.0, 0.05)
+        e_short = kvbw.estimate(dict(short_meta, neighbor_cache={}), 0, sv, 30.0, 0.05)
+        self.assertGreater(e_short["score"], e_long["score"])
+        # Exact work check: 200 * (1 + (500 + 100)/1000) + 500/256 = 320 + 1.953125
+        self.assertAlmostEqual(e_short["remaining_work"], 320.0 + 500.0 / 256.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

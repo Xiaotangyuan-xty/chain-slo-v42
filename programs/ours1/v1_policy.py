@@ -29,6 +29,7 @@ ABLATIONS = {
     "no_fast_track": "Route ready successors through regular FIT admission.",
     "no_handoff": "Disable the 120 ms slot reservation, retaining fast-track priority.",
     "no_ft_no_preempt": "Route ready successors through regular FIT and disable proactive displacement, retaining standby refill and cohort packing.",
+    "no_kv_bw_work": "Charge decode work by token count rather than HBM KV-bandwidth cost.",
 }
 
 # Balanced 5/10 topology mask (2 short, 2 mid, 1 long; preserves 6-stage fallback).

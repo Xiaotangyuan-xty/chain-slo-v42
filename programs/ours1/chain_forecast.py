@@ -37,7 +37,7 @@ class StageForecaster:
     def __init__(self, model=None, future_cache_capacity=8192,
                  static_cache_capacity=4096, *, masked_widths=None,
                  include_future_work=True, include_future_critical=True,
-                 include_future_credit=True):
+                 include_future_credit=True, kv_bw_crossover=None):
         self.model = dict(DEFAULT_MODEL)
         self.model.update(model or {})
         self.records = list(self.model.get('records', []))
@@ -47,6 +47,11 @@ class StageForecaster:
         self.include_future_work = bool(include_future_work)
         self.include_future_critical = bool(include_future_critical)
         self.include_future_credit = bool(include_future_credit)
+        self.kv_bw_crossover = (
+            float(kv_bw_crossover)
+            if kv_bw_crossover is not None and float(kv_bw_crossover) > 0
+            else None
+        )
         self.k = int(self.model['neighbors'])
         self.prefill_unit = float(self.model['prefill_tokens_per_decode_unit'])
         self.gap_units = float(self.model['interstage_gap_decode_units'])
@@ -92,7 +97,8 @@ class StageForecaster:
         return value
 
     def fork(self, *, masked_widths=None, include_future_work=None,
-             include_future_critical=None, include_future_credit=None):
+             include_future_critical=None, include_future_credit=None,
+             kv_bw_crossover=None):
         value = type(self)(
             self.model,
             future_cache_capacity=self.future_cache_capacity,
@@ -109,6 +115,9 @@ class StageForecaster:
             include_future_credit=(
                 self.include_future_credit if include_future_credit is None
                 else include_future_credit),
+            kv_bw_crossover=(
+                self.kv_bw_crossover if kv_bw_crossover is None
+                else kv_bw_crossover),
         )
         value.fit_path = self.fit_path
         value.fit_sha256 = self.fit_sha256
@@ -195,8 +204,16 @@ class StageForecaster:
             outputs = [min(stage_cap, value)
                        for value in donor_stage['outputs']]
             ratio = widths[sid] / max(1, len(outputs))
-            work += (sum(outputs) +
-                     sum(donor_stage['inputs']) / self.prefill_unit) * ratio
+            inputs = donor_stage['inputs']
+            if self.kv_bw_crossover is not None:
+                l0 = self.kv_bw_crossover
+                decode_work = 0.0
+                for idx, out in enumerate(outputs):
+                    inp = inputs[min(idx, len(inputs) - 1)] if inputs else 0.0
+                    decode_work += out * (1.0 + (inp + 0.5 * out) / l0)
+                work += (decode_work + sum(inputs) / self.prefill_unit) * ratio
+            else:
+                work += (sum(outputs) + sum(inputs) / self.prefill_unit) * ratio
             critical += (max(outputs, default=0.) +
                          max(donor_stage['inputs'], default=0.) /
                          self.prefill_unit + self.gap_units)
@@ -258,6 +275,10 @@ class StageForecaster:
                                  max(25., value))
                              for view, value in zip(views, remaining)]
             prefill = [view['prefill_tokens'] for view in views]
+            kv_lengths = [
+                view.get('prompt', view['declared_input']) + view['generated'] + 0.5 * value
+                for view, value in zip(views, remaining)
+            ]
             credit = prefix_credit + sum(
                 view.get('prompt', view['declared_input']) +
                 8 * (view['generated'] + value)
@@ -274,8 +295,17 @@ class StageForecaster:
                 inp = inputs[min(index, len(inputs) - 1)] if inputs else 0
                 remaining.append(value)
                 prefill.append(inp)
+                kv_lengths.append(inp + 0.5 * value)
                 credit += inp + 8 * value
-            work_now = sum(remaining) + sum(prefill) / self.prefill_unit
+            if self.kv_bw_crossover is not None:
+                l0 = self.kv_bw_crossover
+                decode_work = sum(
+                    rem * (1.0 + avg_kv / l0)
+                    for rem, avg_kv in zip(remaining, kv_lengths)
+                )
+            else:
+                decode_work = sum(remaining)
+            work_now = decode_work + sum(prefill) / self.prefill_unit
             critical_now = (max(remaining, default=0.) +
                             max(prefill, default=0.) / self.prefill_unit)
             current.append(max(remaining, default=0.))

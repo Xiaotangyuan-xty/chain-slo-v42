@@ -26,6 +26,7 @@ DEFAULT_ZOMBIE_ONLY = True
 DEFAULT_FULL_BATCH_FAST = True
 DEFAULT_FAST_TRACK = False
 DEFAULT_PROACTIVE_PREEMPTION = False
+DEFAULT_KV_BW_WORK = True
 
 
 class ChainScheduler(ReplayScheduler):
@@ -58,6 +59,22 @@ class ChainScheduler(ReplayScheduler):
                              "prefix caching, speculative decoding, transfer or LoRA")
         super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
         self._workflow_ablation = os.environ.get("OURS1_V1_ABLATION", "full")
+        tuning = os.environ.get("OURS1_V1_TUNING")
+        if tuning not in (None, "baseline", "zombie", "fast", "zombie_fast"):
+            raise ValueError(f"Invalid Ours1 tuning: {tuning!r}")
+        kv_bw_default = (
+            DEFAULT_KV_BW_WORK
+            and tuning != "baseline"
+            and self._workflow_ablation != "no_kv_bw_work"
+        )
+        kv_bw_env = os.environ.get("OURS1_V1_KV_BW_WORK", "1" if kv_bw_default else "0")
+        if kv_bw_env not in ("0", "1"):
+            raise ValueError("OURS1_V1_KV_BW_WORK must be 0 or 1")
+        kv_bw_crossover = (
+            self._derive_kv_bw_crossover(vllm_config, spec)
+            if kv_bw_env == "1" and self._workflow_ablation != "no_kv_bw_work"
+            else None
+        )
         fit = StageForecaster.load(
             Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)),
             include_future_work=self._workflow_ablation != "no_future_work",
@@ -66,6 +83,7 @@ class ChainScheduler(ReplayScheduler):
             masked_widths=(
                 MASKED_TOPO_50_WIDTHS if self._workflow_ablation == "masked_topo_50" else None
             ),
+            kv_bw_crossover=kv_bw_crossover,
         )
         if not fit.records:
             raise ValueError("Ours1 V1 requires a nonempty frozen FIT bank")
@@ -74,9 +92,6 @@ class ChainScheduler(ReplayScheduler):
             raise ValueError("OURS1_V1_WIDE_BANK must be 0 or 1")
         if self._workflow_ablation != "full" and wide_bank == "1":
             raise ValueError("The single-component sweep requires wide banking disabled")
-        tuning = os.environ.get("OURS1_V1_TUNING")
-        if tuning not in (None, "baseline", "zombie", "fast", "zombie_fast"):
-            raise ValueError(f"Invalid Ours1 tuning: {tuning!r}")
         zombie_only = DEFAULT_ZOMBIE_ONLY if tuning is None else tuning in ("zombie", "zombie_fast")
         self._workflow_full_batch_fast = (
             DEFAULT_FULL_BATCH_FAST if tuning is None else tuning in ("fast", "zombie_fast")
@@ -115,8 +130,10 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_live_waiting = {}
         self._workflow_ordinary_waiting = OrderedDict()
         self._workflow_expiry_heap = []
-        logger.info("Ours1 V1 scheduler: %d frozen FIT records, sha256=%s",
-                    fit.active_fit_record_count, fit.fit_sha256)
+        logger.info("Ours1 V1 scheduler: %d frozen FIT records, kv_bw_crossover=%s, sha256=%s",
+                    fit.active_fit_record_count,
+                    f"{fit.kv_bw_crossover:.1f}" if fit.kv_bw_crossover else "off",
+                    fit.fit_sha256)
         receipt = os.environ.get("OURS1_V1_CONFIG_RECEIPT")
         if receipt is not None:
             # This is an engine-side handshake, independent of log filtering.
@@ -133,6 +150,36 @@ class ChainScheduler(ReplayScheduler):
                                   full_batch_fast=self._workflow_full_batch_fast)
                 json.dump(config, stream, sort_keys=True)
         self._audit("init", fit_sha256=fit.fit_sha256, fit_records=fit.active_fit_record_count)
+
+    @staticmethod
+    def _derive_kv_bw_crossover(vllm_config, spec):
+        """Derive HBM weight-vs-KV crossover length L0 = M_weights / (B * b_KV)."""
+        model = vllm_config.model_config
+        hf = getattr(model, "hf_text_config", None) or getattr(model, "hf_config", None)
+        if hf is None:
+            return None
+        try:
+            n_layers = int(hf.num_hidden_layers)
+            hidden = int(hf.hidden_size)
+            inter = int(hf.intermediate_size)
+            n_heads = int(hf.num_attention_heads)
+            n_kv = int(getattr(hf, "num_key_value_heads", n_heads))
+            head_dim = int(getattr(hf, "head_dim", hidden // n_heads))
+            vocab = int(hf.vocab_size)
+            weight_elem = int(model.dtype.itemsize)
+            kv_elem = int(spec.dtype.itemsize) if getattr(spec, "dtype", None) is not None else weight_elem
+            batch = max(1, int(vllm_config.scheduler_config.max_num_seqs))
+        except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+            return None
+        qkv_o = 2 * hidden * (n_heads * head_dim) + 2 * hidden * (n_kv * head_dim)
+        mlp = 3 * hidden * inter
+        embed_mult = 1 if getattr(hf, "tie_word_embeddings", False) else 2
+        params = n_layers * (qkv_o + mlp) + embed_mult * vocab * hidden
+        weight_bytes = params * weight_elem
+        kv_bytes_per_tok = 2 * n_layers * n_kv * head_dim * kv_elem
+        if weight_bytes <= 0 or kv_bytes_per_tok <= 0:
+            return None
+        return float(weight_bytes) / float(batch * kv_bytes_per_tok)
 
     def _audit(self, event, **fields):
         if self._workflow_audit is not None:
