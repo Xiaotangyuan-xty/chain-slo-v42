@@ -13,6 +13,7 @@ def _row(goal, chosen, need, admit_tier='rejected'):
         'deadline': goal['deadline'], 'probability': goal['probability'],
         'remaining_work': goal.get('remaining_work'),
         'critical_mean_seconds': goal.get('critical_mean_seconds'),
+        'critical_median_seconds': goal.get('critical_median_seconds'),
         'critical_min_seconds': goal.get('critical_min_seconds'),
         'slack_seconds': goal.get('slack_seconds'),
         'admit_tier': admit_tier,
@@ -31,12 +32,18 @@ def select(goals, capacity, max_seqs, block_size=16, *,
            incumbent_chains=None, incumbent_factor=1.0,
            continued_chains=None, continued_incumbent_factor=None,
            protected_requests=None, use_kv_budget=True, use_cohort=True,
-           reservation_horizon=50, allow_first_member_overbudget=True):
+           reservation_horizon=50, allow_first_member_overbudget=True,
+           stage0_capacity=None, stage0_min_probability=0.0):
     charges = {member['request']: blocks(member, block_size, horizon=reservation_horizon)
                for goal in goals for member in goal['members']}
 
-    def fits_kv(delta):
-        return (not use_kv_budget) or (used + delta <= capacity)
+    def fits_kv(delta, *, stage=1):
+        if not use_kv_budget:
+            return True
+        limit = capacity
+        if stage == 0 and stage0_capacity is not None:
+            limit = min(capacity, stage0_capacity)
+        return used + delta <= limit
 
     # Seed working set with bounded hard residency protection P_t (Q tokens).
     protected_set = set(protected_requests or ())
@@ -63,8 +70,13 @@ def select(goals, capacity, max_seqs, block_size=16, *,
             return factor
         return 1.0
 
+    def is_feasible(goal):
+        if goal.get('stage', 0) == 0 and stage0_min_probability > 0.0:
+            return goal['probability'] >= stage0_min_probability
+        return goal['probability'] > 0
+
     positive = [goal for goal in goals
-                if goal['probability'] > 0 and
+                if is_feasible(goal) and
                 not goal.get('expired', False) and
                 goal.get('slack_seconds', 1.0) > 0]
     ordered = sorted(positive, key=lambda goal: (
@@ -73,6 +85,8 @@ def select(goals, capacity, max_seqs, block_size=16, *,
 
     rows = {}
     for goal in ordered:
+        stage = goal.get('stage', 0)
+        strict_stage0 = stage == 0 and stage0_capacity is not None
         members = sorted(goal['members'], key=lambda member: member['arrival'])
         need = sum(charges[member['request']] for member in members)
         chosen = [member for member in members
@@ -83,15 +97,15 @@ def select(goals, capacity, max_seqs, block_size=16, *,
         incremental = sum(charges[member['request']] for member in pending)
         added = []
         if use_cohort:
-            if (fits_kv(incremental) and
+            if (fits_kv(incremental, stage=stage) and
                     len(selected) + len(pending) <= max_seqs):
                 added = list(pending)
                 used += incremental
-            elif not selected:
+            elif not selected and not strict_stage0:
                 # First-member packing exception prevents head-of-line deadlock.
                 for member in pending:
                     charge = charges[member['request']]
-                    if ((not added or fits_kv(charge)) and
+                    if ((not added or fits_kv(charge, stage=stage)) and
                             len(added) < max_seqs):
                         added.append(member)
                         used += charge
@@ -99,8 +113,11 @@ def select(goals, capacity, max_seqs, block_size=16, *,
             for member in pending:
                 charge = charges[member['request']]
                 cur_sel = len(selected) + len(added)
-                first = allow_first_member_overbudget and not selected and not added
-                if (first or fits_kv(charge)) and cur_sel < max_seqs:
+                first = (
+                    allow_first_member_overbudget and not strict_stage0
+                    and not selected and not added
+                )
+                if (first or fits_kv(charge, stage=stage)) and cur_sel < max_seqs:
                     added.append(member)
                     used += charge
         chosen += added

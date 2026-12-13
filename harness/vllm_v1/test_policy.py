@@ -731,6 +731,62 @@ class PolicyTests(unittest.TestCase):
         # Exact work check: 200 * (1 + (500 + 100)/1000) + 500/256 = 320 + 1.953125
         self.assertAlmostEqual(e_short["remaining_work"], 320.0 + 500.0 / 256.0, places=5)
 
+    def test_stage0_median_gate_filters_low_probability_roots_but_keeps_successors(self):
+        class SplitProbForecaster(MockForecaster):
+            def estimate(self, meta, stage, views, slack, token_seconds):
+                g = super().estimate(meta, stage, views, slack, token_seconds)
+                rid = views[0]["request"]
+                prob = 0.25 if rid.startswith("risky") else 0.5
+                return dict(g, probability=prob, critical_min_seconds=10.0,
+                            critical_median_seconds=200.0 if prob < 0.5 else 40.0)
+
+        self.planner = WorkflowPlanner(SplitProbForecaster())
+        self.bind("risky0", member("r0", stage=0, widths=(1, 1)))
+        self.bind("safe0", member("s0", stage=0, widths=(1, 1)))
+        plan = self.plan([view("risky0", prompt=200), view("safe0", prompt=50)], [view("busy")], slots=2)
+        self.assertEqual(plan.visible, ("safe0",))
+        # Already-admitted Stage-1 successor with p=0.25 is still allowed to finish.
+        self.planner.finish("safe0", succeeded=True, prompt=50, generated=8, now=NOW)
+        self.bind("risky_s1", member("s0", stage=1, widths=(1, 1)))
+        plan_s1 = self.plan([view("risky_s1", prompt=50)], [view("busy")], slots=1)
+        self.assertEqual(plan_s1.visible, ("risky_s1",))
+        # Ablation no_median_gate restores p > 0 for Stage-0.
+        self.planner = WorkflowPlanner(SplitProbForecaster(), ablation="no_median_gate")
+        self.bind("risky0", member("r0", stage=0, widths=(1,)))
+        plan_abl = self.plan([view("risky0", prompt=200)], [view("busy")], slots=1)
+        self.assertEqual(plan_abl.visible, ("risky0",))
+
+    def test_stage0_kv_knee_cap_bounds_roots_without_blocking_successors_or_idle(self):
+        self.bind("s0_done", member("inc", stage=0, widths=(1, 1)))
+        self.planner.finish("s0_done", succeeded=True, prompt=32, generated=8, now=NOW)
+        self.bind("s1_cont", member("inc", stage=1, widths=(1, 1)))
+        self.bind("new_root", member("new", stage=0, widths=(1,)))
+        # Running GPU at the HBM knee (stage0_free_blocks=0): Stage-0 must NOT bypass,
+        # while Stage-1 successor uses full physical free_blocks=50.
+        plan = self.planner.plan(
+            [view("new_root", prompt=200), view("s1_cont", prompt=32)],
+            [view("busy")], slots=4, free_blocks=50, block_size=16,
+            now=NOW, token_seconds=0.05, stage0_free_blocks=0,
+        )
+        self.assertEqual(plan.visible, ("s1_cont",))
+        self.assertTrue(plan.kv_deferred)
+        # Standby refill also enforces stage0_free_blocks=0 for Stage-0 entries.
+        refill_blocked = self.planner.plan(
+            [view("new_root", prompt=200)], [view("busy")],
+            slots=4, free_blocks=50, block_size=16, now=NOW + 0.01,
+            token_seconds=0.05, reuse_standby=True, allow_fit=False,
+            stage0_free_blocks=0,
+        )
+        self.assertEqual(refill_blocked.visible, ())
+        self.assertTrue(refill_blocked.kv_deferred)
+        # Idle GPU never deadlocks even if stage0_free_blocks=0.
+        idle = self.planner.plan(
+            [view("new_root", prompt=200)], [],
+            slots=4, free_blocks=50, block_size=16, now=NOW + 0.02,
+            token_seconds=0.05, stage0_free_blocks=0,
+        )
+        self.assertEqual(idle.visible, ("new_root",))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,8 @@ ABLATIONS = {
     "no_handoff": "Disable the 120 ms slot reservation, retaining fast-track priority.",
     "no_ft_no_preempt": "Route ready successors through regular FIT and disable proactive displacement, retaining standby refill and cohort packing.",
     "no_kv_bw_work": "Charge decode work by token count rather than HBM KV-bandwidth cost.",
+    "no_kv_knee_cap": "Disable the HBM weight-parity Stage-0 active-KV working-set budget.",
+    "no_median_gate": "Revert Stage-0 feasibility from median (p>=0.5) to any-donor (p>0).",
 }
 
 # Balanced 5/10 topology mask (2 short, 2 mid, 1 long; preserves 6-stage fallback).
@@ -200,6 +202,7 @@ class WorkflowPlanner:
         self.handoff_seconds = 0.0 if ablation == "no_handoff" else handoff_seconds
         self.kv_horizon = 1 if ablation == "no_kv_lookahead" else 50
         self.successor_boost = 1.0 if ablation == "no_successor_boost" else 2.0
+        self.stage0_min_probability = 0.0 if ablation == "no_median_gate" else 0.5
         self.prune_grace_seconds = prune_grace_seconds
         self.chains = {}
         self.bindings = {}
@@ -566,8 +569,20 @@ class WorkflowPlanner:
             slots -= result[cid]
         return result
 
+    def _is_feasible(self, stage, probability):
+        if stage == 0 and self.stage0_min_probability > 0.0:
+            return probability >= self.stage0_min_probability
+        return probability > 0.0
+
+    def _critical_bound(self, stage, goal):
+        if stage == 0 and self.stage0_min_probability >= 0.5:
+            median = goal.get("critical_median_seconds")
+            if median is not None:
+                return median
+        return goal.get("critical_min_seconds")
+
     def plan(self, waiting, running, *, slots, free_blocks, block_size, now, token_seconds,
-             reuse_standby=False, allow_fit=True):
+             reuse_standby=False, allow_fit=True, stage0_free_blocks=None):
         self._prune(now)
         ordinary, late = [], []
         waiting_by_chain, running_by_chain = defaultdict(list), defaultdict(list)
@@ -622,9 +637,15 @@ class WorkflowPlanner:
 
         visible = [r.request_id for r in ordinary]
         slots = max(0, slots - len(ordinary))
-        free_blocks = max(0, free_blocks - sum(
+        ordinary_blocks = sum(
             self.lookahead_blocks(r, block_size) for r in ordinary
-        ))
+        )
+        free_blocks = max(0, free_blocks - ordinary_blocks)
+        stage0_limited = stage0_free_blocks is not None
+        stage0_free = (
+            max(0, min(free_blocks, stage0_free_blocks - ordinary_blocks))
+            if stage0_limited else free_blocks
+        )
         ready, continuations = [], []
         kv_deferred = False
         for cid, siblings in waiting_by_chain.items():
@@ -663,6 +684,7 @@ class WorkflowPlanner:
                 visible.extend(r.request_id for r in siblings)
                 slots -= len(siblings)
                 free_blocks -= need
+                stage0_free = max(0, min(free_blocks, stage0_free - need))
             elif len(siblings) <= slots:
                 kv_deferred = True
 
@@ -701,6 +723,7 @@ class WorkflowPlanner:
                 scores.update(dict.fromkeys(ids, chain.admitted_score))
                 slots -= len(ids)
                 free_blocks -= need
+                stage0_free = max(0, min(free_blocks, stage0_free - need))
                 taken.add(cid)
                 held.pop(cid, None)
             elif len(siblings) <= usable_slots:
@@ -733,6 +756,7 @@ class WorkflowPlanner:
             scores.update(dict.fromkeys(ids, wide.score))
             slots -= len(ids)
             free_blocks -= target[4]
+            stage0_free = max(0, min(free_blocks, stage0_free - target[4]))
             ready.remove(target)
             self.standby = tuple(s for s in self.standby if s.chain_id != wide.chain_id)
 
@@ -759,7 +783,8 @@ class WorkflowPlanner:
                     if len(ids) > slots:
                         blocked_cohorts = True
                     continue
-                if need > free_blocks:
+                cap_blocks = stage0_free if previous.stage == 0 else free_blocks
+                if need > cap_blocks:
                     kv_deferred = True
                     blocked_cohorts = True
                     remaining_standby.append(previous)
@@ -772,6 +797,7 @@ class WorkflowPlanner:
                 promoted.add(previous.chain_id)
                 slots -= len(ids)
                 free_blocks -= need
+                stage0_free = max(0, min(free_blocks, stage0_free - need))
             self.standby = tuple(remaining_standby)
             if promoted:
                 ready = [r for r in ready if r[0] not in promoted]
@@ -797,21 +823,23 @@ class WorkflowPlanner:
                 all_goals.append(goal)
                 if goal["probability"] == 0 and goal.get("supported", True):
                     chain.admitted_score = None
-                if goal["probability"] > 0 and 2 <= len(siblings) <= 3:
+                feasible = self._is_feasible(member.stage, goal["probability"])
+                if feasible and 2 <= len(siblings) <= 3:
                     wide_options.append(_Standby(
                         cid, member.stage, tuple(r.request_id for r in siblings),
-                        goal["score"], goal.get("critical_min_seconds"), token_seconds,
+                        goal["score"], self._critical_bound(member.stage, goal), token_seconds,
                     ))
-                fits_cohort = len(siblings) <= slots and need <= free_blocks
+                cap_blocks = stage0_free if member.stage == 0 else free_blocks
+                fits_cohort = len(siblings) <= slots and need <= cap_blocks
                 fits_member = self.ablation == "no_cohort_packing" and any(
-                    self.lookahead_blocks(r, block_size) <= free_blocks for r in siblings
+                    self.lookahead_blocks(r, block_size) <= cap_blocks for r in siblings
                 )
                 if fits_cohort or fits_member:
                     fit_goals.append(goal)
                 else:
-                    if len(siblings) <= slots and need > free_blocks:
+                    if len(siblings) <= slots and need > cap_blocks:
                         kv_deferred = True
-                    if goal["probability"] > 0:
+                    if feasible:
                         blocked_cohorts = True
                     blocked_goals.append(goal)
 
@@ -845,6 +873,8 @@ class WorkflowPlanner:
                     use_cohort=self.ablation != "no_cohort_packing",
                     reservation_horizon=self.kv_horizon,
                     allow_first_member_overbudget=self.ablation != "no_cohort_packing",
+                    stage0_capacity=(stage0_free if stage0_limited else None),
+                    stage0_min_probability=self.stage0_min_probability,
                 )
             if chosen is None:
                 # No usable FIT donor: do not let unknown feasibility make
@@ -880,31 +910,33 @@ class WorkflowPlanner:
                     priority = row["score"] * (self.successor_boost if row["stage"] > 0 else 1.0)
                     admissions.append(Admission(tuple(row["selected"]), charge, priority))
                 free_blocks = max(0, free_blocks - spent)
+                stage0_free = max(0, min(free_blocks, stage0_free - spent))
                 for row in decisions:
-                    if row["probability"] > 0 and not row["selected"]:
+                    if self._is_feasible(row["stage"], row["probability"]) and not row["selected"]:
                         blocked_cohorts = True
-                        if len(row["members"]) <= slots and row["reservation_blocks"] > free_blocks:
+                        cap_blocks = stage0_free if row["stage"] == 0 else free_blocks
+                        if len(row["members"]) <= slots and row["reservation_blocks"] > cap_blocks:
                             kv_deferred = True
 
             # Build standby strictly from UNSELECTED positive cohorts (including wider cohorts).
             admitted_st0 = [
                 r["score"] for r in decisions
-                if r["stage"] == 0 and r["selected"] and r["probability"] > 0
+                if r["stage"] == 0 and r["selected"] and self._is_feasible(0, r["probability"])
                 and r["admit_tier"] != "best_effort_single"
             ]
             floor = 0.0 if self.ablation == "no_standby_floor" else 0.85 * min(admitted_st0, default=0.0)
             unselected = []
             for row in decisions:
-                if row["probability"] > 0 and not row["selected"]:
+                if self._is_feasible(row["stage"], row["probability"]) and not row["selected"]:
                     unselected.append((
                         row["chain"], row["stage"], tuple(row["members"]),
-                        row["score"], row["critical_min_seconds"], row["deadline"],
+                        row["score"], self._critical_bound(row["stage"], row), row["deadline"],
                     ))
             for g in blocked_goals:
-                if g["probability"] > 0:
+                if self._is_feasible(g["stage"], g["probability"]):
                     unselected.append((
                         g["chain"], g["stage"], tuple(v["request"] for v in g["members"]),
-                        g["score"], g.get("critical_min_seconds"), g["deadline"],
+                        g["score"], self._critical_bound(g["stage"], g), g["deadline"],
                     ))
             unselected.sort(key=lambda item: (
                 -item[3] * (self.successor_boost if item[1] > 0 else 1.0), item[5], item[0],

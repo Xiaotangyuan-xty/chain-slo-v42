@@ -27,6 +27,7 @@ DEFAULT_FULL_BATCH_FAST = True
 DEFAULT_FAST_TRACK = False
 DEFAULT_PROACTIVE_PREEMPTION = False
 DEFAULT_KV_BW_WORK = True
+DEFAULT_KV_KNEE_CAP = True
 
 
 class ChainScheduler(ReplayScheduler):
@@ -70,9 +71,21 @@ class ChainScheduler(ReplayScheduler):
         kv_bw_env = os.environ.get("OURS1_V1_KV_BW_WORK", "1" if kv_bw_default else "0")
         if kv_bw_env not in ("0", "1"):
             raise ValueError("OURS1_V1_KV_BW_WORK must be 0 or 1")
-        kv_bw_crossover = (
-            self._derive_kv_bw_crossover(vllm_config, spec)
-            if kv_bw_env == "1" and self._workflow_ablation != "no_kv_bw_work"
+        kv_bw_crossover, kv_parity_tokens = self._derive_kv_bw_params(vllm_config, spec)
+        if not (kv_bw_env == "1" and self._workflow_ablation != "no_kv_bw_work"):
+            kv_bw_crossover = None
+        kv_knee_default = (
+            DEFAULT_KV_KNEE_CAP
+            and tuning != "baseline"
+            and self._workflow_ablation != "no_kv_knee_cap"
+        )
+        kv_knee_env = os.environ.get("OURS1_V1_KV_KNEE_CAP", "1" if kv_knee_default else "0")
+        if kv_knee_env not in ("0", "1"):
+            raise ValueError("OURS1_V1_KV_KNEE_CAP must be 0 or 1")
+        self._workflow_stage0_kv_cap_blocks = (
+            max(1, int(kv_parity_tokens / (2.0 * self.block_size)))
+            if kv_knee_env == "1" and self._workflow_ablation != "no_kv_knee_cap"
+            and kv_parity_tokens is not None
             else None
         )
         fit = StageForecaster.load(
@@ -130,9 +143,11 @@ class ChainScheduler(ReplayScheduler):
         self._workflow_live_waiting = {}
         self._workflow_ordinary_waiting = OrderedDict()
         self._workflow_expiry_heap = []
-        logger.info("Ours1 V1 scheduler: %d frozen FIT records, kv_bw_crossover=%s, sha256=%s",
+        logger.info("Ours1 V1 scheduler: %d frozen FIT records, kv_bw_crossover=%s, stage0_kv_cap_blocks=%s, stage0_min_prob=%.2f, sha256=%s",
                     fit.active_fit_record_count,
                     f"{fit.kv_bw_crossover:.1f}" if fit.kv_bw_crossover else "off",
+                    self._workflow_stage0_kv_cap_blocks if self._workflow_stage0_kv_cap_blocks is not None else "off",
+                    self.workflow_planner.stage0_min_probability,
                     fit.fit_sha256)
         receipt = os.environ.get("OURS1_V1_CONFIG_RECEIPT")
         if receipt is not None:
@@ -152,12 +167,12 @@ class ChainScheduler(ReplayScheduler):
         self._audit("init", fit_sha256=fit.fit_sha256, fit_records=fit.active_fit_record_count)
 
     @staticmethod
-    def _derive_kv_bw_crossover(vllm_config, spec):
-        """Derive HBM weight-vs-KV crossover length L0 = M_weights / (B * b_KV)."""
+    def _derive_kv_bw_params(vllm_config, spec):
+        """Derive HBM weight-vs-KV parity K_parity = M_weights / b_KV and crossover L0 = K_parity / B."""
         model = vllm_config.model_config
         hf = getattr(model, "hf_text_config", None) or getattr(model, "hf_config", None)
         if hf is None:
-            return None
+            return None, None
         try:
             n_layers = int(hf.num_hidden_layers)
             hidden = int(hf.hidden_size)
@@ -170,7 +185,7 @@ class ChainScheduler(ReplayScheduler):
             kv_elem = int(spec.dtype.itemsize) if getattr(spec, "dtype", None) is not None else weight_elem
             batch = max(1, int(vllm_config.scheduler_config.max_num_seqs))
         except (AttributeError, TypeError, ValueError, ZeroDivisionError):
-            return None
+            return None, None
         qkv_o = 2 * hidden * (n_heads * head_dim) + 2 * hidden * (n_kv * head_dim)
         mlp = 3 * hidden * inter
         embed_mult = 1 if getattr(hf, "tie_word_embeddings", False) else 2
@@ -178,8 +193,13 @@ class ChainScheduler(ReplayScheduler):
         weight_bytes = params * weight_elem
         kv_bytes_per_tok = 2 * n_layers * n_kv * head_dim * kv_elem
         if weight_bytes <= 0 or kv_bytes_per_tok <= 0:
-            return None
-        return float(weight_bytes) / float(batch * kv_bytes_per_tok)
+            return None, None
+        kv_parity_tokens = float(weight_bytes) / float(kv_bytes_per_tok)
+        return kv_parity_tokens / float(batch), kv_parity_tokens
+
+    @classmethod
+    def _derive_kv_bw_crossover(cls, vllm_config, spec):
+        return cls._derive_kv_bw_params(vllm_config, spec)[0]
 
     def _audit(self, event, **fields):
         if self._workflow_audit is not None:
@@ -293,12 +313,15 @@ class ChainScheduler(ReplayScheduler):
         lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
         return reclaimable, max(0, lookahead - len(unique))
 
-    def _workflow_kv_growth(self, view):
-        """Fast O(1) upcoming KV growth for single-group dense FullAttention."""
+    def _workflow_kv_alloc_and_growth(self, view):
+        """Fast O(1) allocated blocks and upcoming KV growth for single-group dense FullAttention."""
         groups = self.kv_cache_manager.get_blocks(view.request_id).blocks
         allocated = len(groups[0]) if groups else 0
         lookahead = self.workflow_planner.lookahead_blocks(view, self.block_size)
-        return max(0, lookahead - allocated)
+        return allocated, max(0, lookahead - allocated)
+
+    def _workflow_kv_growth(self, view):
+        return self._workflow_kv_alloc_and_growth(view)[1]
 
     def _preempt_request(self, request, timestamp, drop_stale_output=False):
         trace = self._workflow_tuning_trace
@@ -539,15 +562,27 @@ class ChainScheduler(ReplayScheduler):
                 if need_plan:
                     running_views = [self._workflow_view(r) for r in running]
                     # Native KV is already allocated for the running set. Charge
-                    # only its upcoming growth against the unallocated pool.
-                    growth = sum(self._workflow_kv_growth(r) for r in running_views)
+                    # only its upcoming growth against the unallocated pool, and
+                    # bound Stage-0 admissions by the HBM weight-parity KV knee.
+                    running_reserved = 0
+                    growth = 0
+                    for r in running_views:
+                        alloc, gr = self._workflow_kv_alloc_and_growth(r)
+                        running_reserved += alloc + gr
+                        growth += gr
+                    phys_free = max(0, native_free - growth)
+                    stage0_free = (
+                        min(phys_free, max(0, self._workflow_stage0_kv_cap_blocks - running_reserved))
+                        if self._workflow_stage0_kv_cap_blocks is not None
+                        else None
+                    )
                     fit_stats = self.workflow_planner.forecaster.stats
                     before = fit_stats["estimate_calls"]
                     empty_trigger = not running
                     time_trigger = now >= self._workflow_plan.refresh_at
                     allow_fit = (
                         empty_trigger
-                        or kv_trigger
+                        or (kv_trigger and (cooldown_ready or not self.workflow_planner.standby))
                         or time_trigger
                         or fit_retry
                         or (has_unplanned_arrival and cooldown_ready)
@@ -557,9 +592,10 @@ class ChainScheduler(ReplayScheduler):
                     reuse_standby = (not has_unplanned_arrival) or (not allow_fit)
                     self._workflow_plan = self.workflow_planner.plan(
                         [self._workflow_view(r) for r in active_waiting],
-                        running_views, slots=slots, free_blocks=max(0, native_free - growth),
+                        running_views, slots=slots, free_blocks=phys_free,
                         block_size=self.block_size, now=now, token_seconds=seconds,
                         reuse_standby=reuse_standby, allow_fit=allow_fit,
+                        stage0_free_blocks=stage0_free,
                     )
                     self._workflow_signature = signature
                     self._workflow_native_free = native_free

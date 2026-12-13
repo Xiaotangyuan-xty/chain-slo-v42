@@ -231,7 +231,7 @@ class StageForecaster:
         return {
             'supported': supported, 'probability': 0.,
             'remaining_work': None, 'critical_mean_seconds': None,
-            'critical_min_seconds': None,
+            'critical_median_seconds': None, 'critical_min_seconds': None,
             'slack_seconds': float(slack), 'expired': bool(expired),
             'current_remaining_tokens': None, 'score': 0.,
             'expected_credited_tokens': 0., 'mean_chain_tokens': None,
@@ -385,6 +385,7 @@ class StageForecaster:
 
         critical = [u * token_seconds for u in critical_units]
         n = len(critical)
+        ordered_critical = sorted(critical)
         timely_credit = 0.0
         timely_count = 0
         for val, cred in zip(critical, credits):
@@ -397,7 +398,8 @@ class StageForecaster:
             'supported': True, 'probability': probability,
             'remaining_work': mean_work,
             'critical_mean_seconds': sum(critical) / n,
-            'critical_min_seconds': min(critical),
+            'critical_median_seconds': ordered_critical[(n - 1) // 2],
+            'critical_min_seconds': ordered_critical[0],
             'slack_seconds': float(slack),
             'expired': False,
             'current_remaining_tokens': mean_current,
