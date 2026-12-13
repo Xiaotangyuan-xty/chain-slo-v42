@@ -787,6 +787,33 @@ class PolicyTests(unittest.TestCase):
         )
         self.assertEqual(idle.visible, ("new_root",))
 
+    def test_myopic_stage_omits_all_future_stage_components_symmetrically(self):
+        record = {
+            "id": "donor-myopic",
+            "domain": "bbh",
+            "stages": [
+                {"inputs": [100], "outputs": [40]},
+                {"inputs": [200], "outputs": [200]},
+            ],
+        }
+        full = StageForecaster({"records": [record]})
+        myopic = full.fork(
+            include_future_work=False,
+            include_future_critical=False,
+            include_future_credit=False,
+        )
+        meta = {"chain_domain": "bbh", "stages": 2, "widths": (1, 1),
+                "observed": {}, "neighbor_cache": {}, "generation_caps": (256, 256)}
+        views = [{"member": 0, "declared_input": 100, "prompt": 100,
+                  "prefill_tokens": 100, "generated": 0, "max_tokens": 256}]
+        # Slack 5s is enough for Stage 0 (~3.4s) but not full chain (~16s).
+        e_full = full.estimate(dict(meta, neighbor_cache={}), 0, views, slack=5.0, token_seconds=0.05)
+        e_myopic = myopic.estimate(dict(meta, neighbor_cache={}), 0, views, slack=5.0, token_seconds=0.05)
+        self.assertEqual(e_full["probability"], 0.0)
+        self.assertEqual(e_myopic["probability"], 1.0)
+        self.assertLess(e_myopic["remaining_work"], e_full["remaining_work"])
+        self.assertAlmostEqual(e_myopic["expected_credited_tokens"], 100.0 + 8 * 40.0)
+
 
 if __name__ == "__main__":
     unittest.main()

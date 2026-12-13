@@ -88,11 +88,12 @@ class ChainScheduler(ReplayScheduler):
             and kv_parity_tokens is not None
             else None
         )
+        myopic = self._workflow_ablation == "myopic_stage"
         fit = StageForecaster.load(
             Path(os.environ.get("OURS1_FIT_PATH", DEFAULT_FIT)),
-            include_future_work=self._workflow_ablation != "no_future_work",
-            include_future_critical=self._workflow_ablation != "no_future_critical",
-            include_future_credit=self._workflow_ablation != "no_future_credit",
+            include_future_work=self._workflow_ablation != "no_future_work" and not myopic,
+            include_future_critical=self._workflow_ablation != "no_future_critical" and not myopic,
+            include_future_credit=self._workflow_ablation != "no_future_credit" and not myopic,
             masked_widths=(
                 MASKED_TOPO_50_WIDTHS if self._workflow_ablation == "masked_topo_50" else None
             ),

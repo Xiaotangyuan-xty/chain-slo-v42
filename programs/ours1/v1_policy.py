@@ -32,6 +32,7 @@ ABLATIONS = {
     "no_kv_bw_work": "Charge decode work by token count rather than HBM KV-bandwidth cost.",
     "no_kv_knee_cap": "Disable the HBM weight-parity Stage-0 active-KV working-set budget.",
     "no_median_gate": "Revert Stage-0 feasibility from median (p>=0.5) to any-donor (p>0).",
+    "myopic_stage": "Omit all future stages (critical path, work, and credit) for symmetric single-stage scheduling.",
 }
 
 # Balanced 5/10 topology mask (2 short, 2 mid, 1 long; preserves 6-stage fallback).
