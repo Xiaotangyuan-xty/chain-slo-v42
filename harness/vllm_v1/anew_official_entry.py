@@ -12,15 +12,23 @@ import sys
 import uuid
 
 
-def masked_uuid():
+def masked_uuids():
     cuda = ctypes.CDLL("libcuda.so.1")
-    device = ctypes.c_int()
-    raw = (ctypes.c_ubyte * 16)()
-    assert cuda.cuInit(0) == 0 and cuda.cuDeviceGet(ctypes.byref(device), 0) == 0
-    assert cuda.cuDeviceGetUuid(ctypes.byref(raw), device) == 0
     visible = ctypes.c_int()
-    assert cuda.cuDeviceGetCount(ctypes.byref(visible)) == 0 and visible.value == 1
-    return "GPU-" + str(uuid.UUID(bytes=bytes(raw)))
+    assert cuda.cuInit(0) == 0 and cuda.cuDeviceGetCount(ctypes.byref(visible)) == 0
+    devices = []
+    for index in range(visible.value):
+        device = ctypes.c_int()
+        raw = (ctypes.c_ubyte * 16)()
+        assert cuda.cuDeviceGet(ctypes.byref(device), index) == 0
+        assert cuda.cuDeviceGetUuid(ctypes.byref(raw), device) == 0
+        devices.append("GPU-" + str(uuid.UUID(bytes=bytes(raw))))
+    return tuple(devices)
+
+
+def masked_uuid():
+    device, = masked_uuids()
+    return device
 
 
 def install(repo, receipt_path, gpu_uuid):

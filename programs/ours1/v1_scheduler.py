@@ -6,6 +6,7 @@ import hashlib
 import heapq
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import time
@@ -16,6 +17,11 @@ from vllm.v1.request import RequestStatus
 
 from .chain_forecast import StageForecaster
 from .decode_clock import DecodeProgressClock
+from .qwen3_moe_profile import (
+    active_mlp_params_per_layer,
+    resident_mlp_params_per_layer,
+    verify_tp2_kv_shape,
+)
 from .v1_policy import MASKED_TOPO_50_WIDTHS, Member, Plan, RequestView, WorkflowPlanner
 from .v1_replay import ReplayScheduler
 
@@ -39,8 +45,13 @@ class ChainScheduler(ReplayScheduler):
         if scheduler.async_scheduling is not False or scheduler.policy != "fcfs":
             raise ValueError("Ours1 V1 requires --no-async-scheduling and FCFS")
         parallel = vllm_config.parallel_config
-        if parallel.world_size != 1 or parallel.data_parallel_size != 1:
-            raise ValueError("Ours1 V1 supports only a single GPU/engine")
+        tp = parallel.tensor_parallel_size
+        hf = getattr(model, "hf_text_config", None) or getattr(model, "hf_config", None)
+        is_moe = getattr(hf, "model_type", None) == "qwen3_moe"
+        if (parallel.data_parallel_size != 1 or parallel.pipeline_parallel_size != 1
+                or parallel.world_size != tp or tp not in (1, 2)
+                or (tp == 2 and parallel.enable_expert_parallel)):
+            raise ValueError("Ours1 V1 supports TP=1 or local TP=2 without EP/PP/DP")
         groups = kv_cache_config.kv_cache_groups
         spec = groups[0].kv_cache_spec if len(groups) == 1 else None
         dense = (
@@ -58,6 +69,8 @@ class ChainScheduler(ReplayScheduler):
         ):
             raise ValueError("Ours1 V1 supports text-only, single-group dense KV without "
                              "prefix caching, speculative decoding, transfer or LoRA")
+        if tp == 2:
+            verify_tp2_kv_shape(hf, spec)
         super().__init__(vllm_config, kv_cache_config, *args, **kwargs)
         self._workflow_ablation = os.environ.get("OURS1_V1_ABLATION", "full")
         tuning = os.environ.get("OURS1_V1_TUNING")
@@ -164,12 +177,18 @@ class ChainScheduler(ReplayScheduler):
                 if tuning is not None:
                     config.update(tuning=tuning, zombie_only=self.workflow_planner.zombie_only,
                                   full_batch_fast=self._workflow_full_batch_fast)
+                if tp == 2:
+                    config.update(
+                        tensor_parallel_size=tp,
+                        kv_bw_profile=("qwen3_moe_geomean_weights" if is_moe else "dense_weights"),
+                        kv_bw_crossover=kv_bw_crossover,
+                    )
                 json.dump(config, stream, sort_keys=True)
         self._audit("init", fit_sha256=fit.fit_sha256, fit_records=fit.active_fit_record_count)
 
     @staticmethod
     def _derive_kv_bw_params(vllm_config, spec):
-        """Derive HBM weight-vs-KV parity K_parity = M_weights / b_KV and crossover L0 = K_parity / B."""
+        """Derive HBM weight-vs-KV parity K_parity = M_eff / b_KV and crossover L0 = K_parity / B."""
         model = vllm_config.model_config
         hf = getattr(model, "hf_text_config", None) or getattr(model, "hf_config", None)
         if hf is None:
@@ -177,7 +196,6 @@ class ChainScheduler(ReplayScheduler):
         try:
             n_layers = int(hf.num_hidden_layers)
             hidden = int(hf.hidden_size)
-            inter = int(hf.intermediate_size)
             n_heads = int(hf.num_attention_heads)
             n_kv = int(getattr(hf, "num_key_value_heads", n_heads))
             head_dim = int(getattr(hf, "head_dim", hidden // n_heads))
@@ -185,14 +203,22 @@ class ChainScheduler(ReplayScheduler):
             weight_elem = int(model.dtype.itemsize)
             kv_elem = int(spec.dtype.itemsize) if getattr(spec, "dtype", None) is not None else weight_elem
             batch = max(1, int(vllm_config.scheduler_config.max_num_seqs))
+            qkv_o = 2 * hidden * (n_heads * head_dim) + 2 * hidden * (n_kv * head_dim)
+            embed_mult = 1 if getattr(hf, "tie_word_embeddings", False) else 2
+            embed = embed_mult * vocab * hidden
+            if getattr(hf, "model_type", None) == "qwen3_moe":
+                params_res = n_layers * (qkv_o + resident_mlp_params_per_layer(hf)) + embed
+                params_act = n_layers * (qkv_o + active_mlp_params_per_layer(hf)) + embed
+                params = math.sqrt(float(params_act) * float(params_res))
+            else:
+                mlp = 3 * hidden * int(hf.intermediate_size)
+                params = float(n_layers * (qkv_o + mlp) + embed)
         except (AttributeError, TypeError, ValueError, ZeroDivisionError):
             return None, None
-        qkv_o = 2 * hidden * (n_heads * head_dim) + 2 * hidden * (n_kv * head_dim)
-        mlp = 3 * hidden * inter
-        embed_mult = 1 if getattr(hf, "tie_word_embeddings", False) else 2
-        params = n_layers * (qkv_o + mlp) + embed_mult * vocab * hidden
         weight_bytes = params * weight_elem
         kv_bytes_per_tok = 2 * n_layers * n_kv * head_dim * kv_elem
+        # Under TP=2, both weights and KV heads shard evenly across ranks,
+        # so the per-rank parity ratio equals the global ratio.
         if weight_bytes <= 0 or kv_bytes_per_tok <= 0:
             return None, None
         kv_parity_tokens = float(weight_bytes) / float(kv_bytes_per_tok)

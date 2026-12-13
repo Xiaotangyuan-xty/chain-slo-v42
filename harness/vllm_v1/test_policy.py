@@ -814,6 +814,41 @@ class PolicyTests(unittest.TestCase):
         self.assertLess(e_myopic["remaining_work"], e_full["remaining_work"])
         self.assertAlmostEqual(e_myopic["expected_credited_tokens"], 100.0 + 8 * 40.0)
 
+    def test_qwen3_moe_geomean_and_qwen14b_tp2_kv_shape(self):
+        from types import SimpleNamespace
+        from ours1.qwen3_moe_profile import (
+            active_mlp_params_per_layer,
+            resident_mlp_params_per_layer,
+            verify_tp2_kv_shape,
+        )
+        import math
+
+        qwen3_hf = SimpleNamespace(
+            model_type="qwen3_moe", decoder_sparse_step=1, mlp_only_layers=[],
+            num_hidden_layers=48, hidden_size=2048, num_attention_heads=32,
+            num_key_value_heads=4, head_dim=128, vocab_size=151936,
+            num_experts=128, num_experts_per_tok=8, moe_intermediate_size=768,
+            tie_word_embeddings=False,
+        )
+        qwen14_hf = SimpleNamespace(
+            model_type="qwen2", num_hidden_layers=48, hidden_size=5120,
+            intermediate_size=13824, num_attention_heads=40, num_key_value_heads=8,
+            vocab_size=152064, tie_word_embeddings=False,
+        )
+        verify_tp2_kv_shape(qwen3_hf, SimpleNamespace(num_kv_heads=2, head_size=128))
+        verify_tp2_kv_shape(qwen14_hf, SimpleNamespace(num_kv_heads=4, head_size=128))
+        res = resident_mlp_params_per_layer(qwen3_hf)
+        act = active_mlp_params_per_layer(qwen3_hf)
+        self.assertGreater(res, act * 10)
+        # Verify geomean K_parity/2 lands near ~102k tokens (~11.5% of 886k KV pool).
+        qkv_o = 2 * 2048 * (32 * 128) + 2 * 2048 * (4 * 128)
+        embed = 2 * 151936 * 2048
+        p_res = 48 * (qkv_o + res) + embed
+        p_act = 48 * (qkv_o + act) + embed
+        k_parity = math.sqrt(p_res * p_act) * 2 / (2 * 48 * 4 * 128 * 2)
+        self.assertGreater(k_parity / 2, 95_000)
+        self.assertLess(k_parity / 2, 110_000)
+
 
 if __name__ == "__main__":
     unittest.main()

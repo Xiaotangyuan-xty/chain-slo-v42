@@ -2,19 +2,23 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import resource
 import signal
 import socket
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 from urllib.request import urlopen
 
 from replay_http import audited_trace, compare, dump, need, read_json
@@ -59,6 +63,14 @@ def verify_engine_config(work, config, fit_sha256, *, server_pid=None):
     if "tuning" in config:
         expected.update(tuning=config["tuning"], zombie_only=config["zombie_only"],
                         full_batch_fast=config["full_batch_fast"])
+    if config.get("tensor_parallel_size") == 2:
+        crossover = row.get("kv_bw_crossover")
+        profile = row.get("kv_bw_profile")
+        need(type(crossover) in (int, float) and math.isfinite(crossover) and crossover > 0
+             and profile in ("qwen3_moe_geomean_weights", "dense_weights"),
+             "TP=2 did not bind a valid KV-BW profile")
+        expected.update(tensor_parallel_size=2, kv_bw_profile=profile,
+                        kv_bw_crossover=crossover)
     need(type(pid) is int and pid > 0 and row == expected,
          "engine configuration does not match the launcher")
     if server_pid is not None:
@@ -141,6 +153,25 @@ def idle(args):
          f"GPU{args.gpu} is not idle or does not match its authorized UUID")
 
 
+def tp2_devices(first_uuid):
+    need(os.environ.get("SLURM_JOB_ID", "").isdecimal() and bool(os.environ.get("CUDA_VISIBLE_DEVICES")),
+         "TP=2 requires a real Slurm GPU allocation")
+    uuids = subprocess.check_output(["slurm-gpu-uuids"], text=True).strip().split(",")
+    pattern = r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    need(len(uuids) == len(set(uuids)) == 2 and uuids[0] == first_uuid
+         and all(re.fullmatch(pattern, gpu) for gpu in uuids), "invalid ordered TP=2 allocation")
+    observed = json.loads(subprocess.check_output([
+        sys.executable, "-B", "-c",
+        "import json; from anew_official_entry import masked_uuids; print(json.dumps(masked_uuids()))",
+    ], cwd=HERE, text=True))
+    need(observed == uuids, "CUDA device order differs from the Slurm allocation")
+    return tuple(SimpleNamespace(gpu=gpu, gpu_uuid=gpu) for gpu in uuids)
+
+
+def devices_for(args):
+    return getattr(args, "tp2_devices", None) or (args,)
+
+
 def wait_owned_release(args, work, server_pgid, timeout=45):
     """Separate completed-arm cleanup from the next arm's strict idle check."""
     until = time.monotonic() + timeout
@@ -218,7 +249,8 @@ def check_audits(out, pair):
 
 
 def launch(args, arm):
-    idle(args)
+    for dev in devices_for(args):
+        idle(dev)
     # V1 appends a UUID to its Unix socket path. Put each arm's IPC in a
     # private short directory; the artifact directory can be arbitrarily long.
     with TemporaryDirectory(prefix="o1_", dir="/tmp") as ipc_dir:
@@ -231,6 +263,8 @@ def launch_with_ipc(args, arm, ipc_dir):
     programs = args.reference_programs if arm == "reference" else REPO / "programs"
     ablation = getattr(args, "ablation", None)
     tuning = getattr(args, "tuning", None)
+    devices = devices_for(args)
+    is_tp2 = len(devices) == 2
     env = dict(os.environ, CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=args.gpu_uuid,
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1", VLLM_PLUGINS="",
                VLLM_NO_USAGE_STATS="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
@@ -240,6 +274,11 @@ def launch_with_ipc(args, arm, ipc_dir):
                OURS1_V1_WIDE_BANK="1" if wide_bank_enabled(args, arm) else "0",
                OMP_NUM_THREADS="4", MKL_NUM_THREADS="4",
                OURS1_V1_PREEMPTION="1" if (args.preemption and arm != "native") else "0")
+    if is_tp2:
+        env.update(CUDA_VISIBLE_DEVICES=os.environ["CUDA_VISIBLE_DEVICES"],
+                   VLLM_WORKER_MULTIPROC_METHOD="spawn", VLLM_HOST_IP="127.0.0.1",
+                   NCCL_SOCKET_IFNAME="lo", GLOO_SOCKET_IFNAME="lo")
+        env.pop("RAY_ADDRESS", None)
     for key, leaf in (("XDG_CACHE_HOME", "xdg"), ("VLLM_CACHE_ROOT", "vllm"),
                       ("TRITON_CACHE_DIR", "triton"), ("TORCHINDUCTOR_CACHE_DIR", "inductor"),
                       ("HF_HOME", "hf")):
@@ -276,7 +315,7 @@ def launch_with_ipc(args, arm, ipc_dir):
     argv = [str(Path(sys.executable).with_name("vllm")), "serve", str(args.model),
             "--served-model-name", "ours1-replay", "--host", "127.0.0.1", "--port", str(port),
             "--dtype", "bfloat16", "--attention-backend", "FLASH_ATTN",
-            "--tensor-parallel-size", "1", "--max-model-len", "8192", "--generation-config", "vllm",
+            "--tensor-parallel-size", str(len(devices)), "--max-model-len", "8192", "--generation-config", "vllm",
             "--max-num-seqs", str(args.slots), "--max-num-batched-tokens", "2048",
             *memory_args, "--no-async-scheduling",
             "--no-enable-prefix-caching", "--scheduler-cls", sched]
@@ -284,12 +323,17 @@ def launch_with_ipc(args, arm, ipc_dir):
         argv.insert(argv.index("--attention-backend"), "--enforce-eager")
     if args.kv_cache_bytes is not None:
         argv += ["--kv-cache-memory-bytes", str(args.kv_cache_bytes)]
+    if is_tp2:
+        argv += ["--distributed-executor-backend", "mp", "--disable-custom-all-reduce", "--block-size", "16"]
     config = dict(argv=argv, device=args.gpu, device_uuid=args.gpu_uuid,
                   program_sha256=program_hashes(programs),
                   wide_bank=env["OURS1_V1_WIDE_BANK"] == "1" and arm != "native",
                   proactive_preemption=env["OURS1_V1_PREEMPTION"] == "1" and ablation not in ("no_preemption", "no_ft_no_preempt"))
     if ablation is not None:
         config["ablation"] = ablation
+    if is_tp2:
+        config.update(tensor_parallel_size=2, gpu_uuids=[dev.gpu_uuid for dev in devices],
+                      worker_start_method="spawn", custom_all_reduce_disabled=True)
     if auto_kv:
         config["kv_sizing"] = dict(mode="native_auto", device_memory_fraction=memory)
     if tuning is not None:
@@ -313,15 +357,18 @@ def launch_with_ipc(args, arm, ipc_dir):
                     time.sleep(0.8)
 
             def ownership():
-                running = pids(args.gpu)
-                need(server.poll() is None and running and all(os.getpgid(pid) == server.pid for pid in running),
-                     "GPU compute processes are not exclusively from this server")
-                values = nv(args.gpu, "--query-gpu=memory.used,utilization.gpu,clocks.sm,clocks.mem,temperature.gpu")
-                with (work / "gpu-samples.jsonl").open("a") as stream:
-                    memory, utilization, clock, mem_clock, temperature = map(int, values.split(","))
-                    print(json.dumps(dict(time=time.monotonic(), memory_mib=memory, busy_pct=utilization,
-                                          sm_mhz=clock, mem_mhz=mem_clock, temperature_c=temperature)),
-                          file=stream)
+                for index, dev in enumerate(devices):
+                    running = pids(dev.gpu)
+                    need(server.poll() is None and running
+                         and all(os.getpgid(pid) == server.pid for pid in running),
+                         "GPU compute processes are not exclusively from this server")
+                    values = nv(dev.gpu, "--query-gpu=memory.used,utilization.gpu,clocks.sm,clocks.mem,temperature.gpu")
+                    name = f"gpu-samples.rank-{index}.jsonl" if is_tp2 else "gpu-samples.jsonl"
+                    with (work / name).open("a") as stream:
+                        memory, utilization, clock, mem_clock, temperature = map(int, values.split(","))
+                        print(json.dumps(dict(time=time.monotonic(), memory_mib=memory, busy_pct=utilization,
+                                              sm_mhz=clock, mem_mhz=mem_clock, temperature_c=temperature)),
+                              file=stream)
 
             ownership()
             engine_config = None
@@ -364,13 +411,18 @@ def launch_with_ipc(args, arm, ipc_dir):
             except subprocess.TimeoutExpired:
                 os.killpg(server.pid, signal.SIGKILL)
                 server.wait(timeout=10)
-            wait_owned_release(args, work, server.pid)
+            for index, dev in enumerate(devices):
+                path = work / f"gpu-{index}" if is_tp2 else work
+                if is_tp2:
+                    path.mkdir()
+                wait_owned_release(dev, path, server.pid)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--gpu", required=True, type=int)
     ap.add_argument("--gpu-uuid", required=True)
+    ap.add_argument("--tp", type=int, choices=(1, 2), default=1)
     ap.add_argument("--study", required=True, type=Path)
     ap.add_argument("--workload", required=True, type=Path)
     ap.add_argument("--model", required=True, type=Path)
@@ -405,6 +457,12 @@ def main():
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--reverse", action="store_true")
     args = ap.parse_args()
+    if args.tp == 2 and (
+        args.gpu != 0 or not (args.single_arm or args.native_single_arm)
+        or args.tuning is not None or args.reference_programs or args.preemption
+        or args.wide_bank or args.wide_bank_ablation or args.auto_kv
+    ):
+        ap.error("TP=2 supports local fixed-KV single arms only")
     if args.ablation_matrix and (args.gpu not in (0, 1, 2) or not args.single_arm or args.tuning is None):
         ap.error("--ablation-matrix requires an instrumented Ours1 arm on GPU0, GPU1 or GPU2")
     if args.tuning is not None:
@@ -429,12 +487,12 @@ def main():
     if args.preemption_probe and (args.smoke or not args.preemption or args.slots != 2):
         ap.error("--preemption-probe requires --slots 2 --preemption and no --smoke")
     if args.single_arm and (
-        args.smoke or args.preemption_probe or args.reverse or args.wide_bank_ablation
+        (args.smoke and args.tp == 1) or args.preemption_probe or args.reverse or args.wide_bank_ablation
         or (args.kv_cache_bytes is None and not args.auto_kv)
     ):
         ap.error("--single-arm requires a KV sizing mode and a timed run without pair-only options")
     if args.native_single_arm and (
-        args.reference_programs or args.preemption or args.smoke or args.preemption_probe
+        args.reference_programs or args.preemption or (args.smoke and args.tp == 1) or args.preemption_probe
         or args.reverse or args.wide_bank_ablation or args.wide_bank or args.kv_cache_bytes is None
     ):
         ap.error("--native-single-arm requires fixed KV bytes and native FCFS only")
@@ -460,6 +518,10 @@ def main():
         resource.setrlimit(resource.RLIMIT_NOFILE, (65536, hard))
     for key in ("study", "workload", "model", "out"):
         setattr(args, key, getattr(args, key).resolve())
+    if args.tp == 2:
+        need(read_json(args.model / "config.json")[0]["model_type"] in ("qwen3_moe", "qwen2", "llama"),
+             "unsupported model_type for TP=2")
+        args.tp2_devices = tp2_devices(args.gpu_uuid)
     args.out.mkdir(exist_ok=False)
     dump(args.out / "TRANSPORT_LIMIT.json", dict(
         inherited_soft=soft, hard=hard,
@@ -471,8 +533,13 @@ def main():
 
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupted)
-    with open(f"/tmp/xty_ours1_{args.gpu_uuid}.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with ExitStack() as locks:
+        for gpu in sorted(dev.gpu_uuid for dev in devices_for(args)):
+            fd = os.open(f"/tmp/xty_ours1_{gpu}.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+            locks.callback(os.close, fd)
+            identity = os.fstat(fd)
+            need(stat.S_ISREG(identity.st_mode) and identity.st_uid == os.getuid(), "foreign GPU lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.single_arm or args.native_single_arm:
             arm = "native" if args.native_single_arm else "reference" if args.reference_programs else "ours1"
             expected = program_hashes(args.reference_programs or REPO / "programs")
