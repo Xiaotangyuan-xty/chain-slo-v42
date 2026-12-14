@@ -1,0 +1,1 @@
+{"ablation": "full", "fit_sha256": "a1b0002c263f11af32041dc8ec720a9c323f693459fe08e028f583d3e13ba325", "kv_bw_crossover": 3364.2, "kv_bw_profile": "dense_weights", "pid": 266938, "proactive_preemption": false, "scheduler_sha256": "1d04046ed2b3baf830242d3eedf4bfb92275f0519f8f187fde5cb43197124ef1", "schema": 1, "tensor_parallel_size": 4, "wide_bank": false}

@@ -1,0 +1,37 @@
+{
+  "gate": "PASS",
+  "arm": "jitserve-native",
+  "recipe": "scripts/e2e/benchmark_rps.sh:jitserve",
+  "artifact_commit": "ef3ab0c3f3cf42baa6dc3f928bee7675c2efa0c6",
+  "pid": 3761214,
+  "gpu_uuid": "GPU-bddf4a9c-08f9-254e-9ae4-a6c41bf634a8",
+  "gpu_uuids": [
+    "GPU-bddf4a9c-08f9-254e-9ae4-a6c41bf634a8",
+    "GPU-f870043d-4cc4-ef83-1d57-c8657db1d10e"
+  ],
+  "scheduler": "jitserve.scheduler.slo_scheduler.SLOScheduler",
+  "policy": "jitserve",
+  "chunked_prefill": true,
+  "prediction": true,
+  "graph_matching": true,
+  "online_refinement": true,
+  "custom_all_reduce_disabled": true,
+  "tensor_parallel_size": 2,
+  "pipeline_parallel_size": 1,
+  "slots": 128,
+  "block_size": 16,
+  "gpu_blocks": 37657,
+  "cpu_blocks": 5461,
+  "swap_bytes": 8589934592,
+  "max_model_len": 8192,
+  "max_num_batched_tokens": 512,
+  "official_training_graphs": 394,
+  "enforce_eager": false,
+  "observer": "output-only",
+  "hf_versions": {
+    "transformers": "4.45.2",
+    "tokenizers": "0.20.3"
+  },
+  "hf_overlay": null,
+  "worker_start_method": "spawn"
+}

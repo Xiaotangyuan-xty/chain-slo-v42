@@ -1,0 +1,1 @@
+{"ablation": "full", "fit_sha256": "a1b0002c263f11af32041dc8ec720a9c323f693459fe08e028f583d3e13ba325", "kv_bw_crossover": 1608.1667120081522, "kv_bw_profile": "qwen3_moe_geomean_weights", "pid": 3651233, "proactive_preemption": false, "scheduler_sha256": "4de93243c668a978a2a9be39abcf308990f74b6bfe045b2df4e59a399a1c593c", "schema": 1, "tensor_parallel_size": 2, "wide_bank": false}

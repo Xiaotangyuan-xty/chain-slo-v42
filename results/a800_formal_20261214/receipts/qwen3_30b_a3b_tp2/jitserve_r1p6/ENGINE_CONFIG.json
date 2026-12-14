@@ -1,0 +1,37 @@
+{
+  "gate": "PASS",
+  "arm": "jitserve-native",
+  "recipe": "scripts/e2e/benchmark_rps.sh:jitserve",
+  "artifact_commit": "ef3ab0c3f3cf42baa6dc3f928bee7675c2efa0c6",
+  "pid": 1539809,
+  "gpu_uuid": "GPU-7c618f27-75ca-fef6-5e58-b1551d2e6b3c",
+  "gpu_uuids": [
+    "GPU-7c618f27-75ca-fef6-5e58-b1551d2e6b3c",
+    "GPU-ff0aed64-da7b-587e-2231-5479d391f416"
+  ],
+  "scheduler": "jitserve.scheduler.slo_scheduler.SLOScheduler",
+  "policy": "jitserve",
+  "chunked_prefill": true,
+  "prediction": true,
+  "graph_matching": true,
+  "online_refinement": true,
+  "custom_all_reduce_disabled": true,
+  "tensor_parallel_size": 2,
+  "pipeline_parallel_size": 1,
+  "slots": 128,
+  "block_size": 16,
+  "gpu_blocks": 55383,
+  "cpu_blocks": 10922,
+  "swap_bytes": 8589934592,
+  "max_model_len": 8192,
+  "max_num_batched_tokens": 512,
+  "official_training_graphs": 394,
+  "enforce_eager": false,
+  "observer": "output-only",
+  "hf_versions": {
+    "transformers": "4.51.3",
+    "tokenizers": "0.21.4"
+  },
+  "hf_overlay": "/mnt/nvme1/xty/runs/a800_sarathi_artifact_main_20261212_v1.zOWQHpcv/hf-qwen3-overlay",
+  "worker_start_method": "spawn"
+}

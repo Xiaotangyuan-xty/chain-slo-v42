@@ -1,0 +1,19 @@
+{
+  "gate": "PASS",
+  "gpu_uuid": "GPU-7c618f27-75ca-fef6-5e58-b1551d2e6b3c",
+  "pid": 3473580,
+  "scheduler": "jitserve.scheduler.slo_scheduler.SLOScheduler",
+  "predictor": "jitserve.request_analyzer.prediction",
+  "swap_bytes": 8589934592,
+  "gpu_blocks": 28214,
+  "cpu_blocks": 4096,
+  "slots": 128,
+  "max_num_batched_tokens": 512,
+  "max_model_len": 8192,
+  "enforce_eager": false,
+  "official_training_graphs": 394,
+  "top_k_selection": 3,
+  "gmax_window": 32,
+  "penalty_factor": 100,
+  "observer": "output-only"
+}
