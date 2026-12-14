@@ -1,0 +1,32 @@
+{
+  "arm": "scorpio",
+  "block_size": 16,
+  "chunked_prefill": false,
+  "cpu_blocks": 4096,
+  "decode_model_params": [
+    0.00011117483054031425,
+    0.09746460771172857,
+    -1.1758699544491061e-05,
+    11.61876312660671
+  ],
+  "enforce_eager": false,
+  "gate": "PASS",
+  "gpu_blocks": 28304,
+  "gpu_uuid": "GPU-2e94a06b-c609-461b-d8b5-7ac2377ceb37",
+  "kv_capacity_tokens": 452864,
+  "max_model_len": 8192,
+  "max_num_batched_tokens": 8192,
+  "pid": 2752451,
+  "policy": "ldf+rej+gate1.0+credit",
+  "predictor_sha256": "32735c057f8d9620c1bccaf83896dd7e7c73fb4e4a39691448929983b2022d49",
+  "prefill_model_params": [
+    512,
+    27.93720903961609,
+    0.0650415881060671,
+    -0.03193691071803607
+  ],
+  "scheduler": "vllm.core.scheduler.Scheduler",
+  "slots": 128,
+  "swap_bytes": 8589934592,
+  "use_async_output_proc": false
+}

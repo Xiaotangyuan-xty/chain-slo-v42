@@ -1,0 +1,28 @@
+{
+  "gate": "PASS",
+  "arm": "sarathi-style-jitserve-artifact",
+  "recipe": "scripts/e2e/benchmark_rps.sh:fcfs",
+  "artifact_commit": "ef3ab0c3f3cf42baa6dc3f928bee7675c2efa0c6",
+  "pid": 587216,
+  "gpu_uuid": "GPU-f870043d-4cc4-ef83-1d57-c8657db1d10e",
+  "gpu_uuids": [
+    "GPU-f870043d-4cc4-ef83-1d57-c8657db1d10e"
+  ],
+  "scheduler": "vllm.core.scheduler.Scheduler",
+  "policy": "fcfs",
+  "chunked_prefill": true,
+  "prediction": false,
+  "graph_matching": false,
+  "online_refinement": false,
+  "tensor_parallel_size": 1,
+  "pipeline_parallel_size": 1,
+  "slots": 128,
+  "block_size": 16,
+  "gpu_blocks": 28214,
+  "cpu_blocks": 4096,
+  "swap_bytes": 8589934592,
+  "max_model_len": 8192,
+  "max_num_batched_tokens": 512,
+  "enforce_eager": false,
+  "observer": "output-only"
+}
