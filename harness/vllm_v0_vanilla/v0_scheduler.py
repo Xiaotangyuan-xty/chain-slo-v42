@@ -13,6 +13,7 @@ from vllm.sequence import SequenceStatus
 
 from ours1.chain_forecast import StageForecaster
 from ours1.decode_clock import DecodeProgressClock
+from ours1.qwen3_moe_profile import active_mlp_params_per_layer, resident_mlp_params_per_layer
 from ours1.v1_policy import Member, Plan, RequestView, WorkflowPlanner
 
 
@@ -84,11 +85,12 @@ class V0ChainScheduler(V0ReplayScheduler):
         self.current_step = 0
 
         model_config = self._init_model_config
-        kv_bw_crossover, kv_parity_tokens = self._derive_kv_bw_params(
+        kv_bw_crossover, kv_parity_tokens, kv_bw_profile = self._derive_kv_bw_params(
             model_config, cache_config, scheduler_config
         )
         self.kv_bw_crossover = kv_bw_crossover
         self.kv_parity_tokens = kv_parity_tokens
+        self.kv_bw_profile = kv_bw_profile
         self._workflow_stage0_kv_cap_blocks = (
             max(1, int(kv_parity_tokens / (2.0 * self.block_size)))
             if kv_parity_tokens is not None
@@ -141,12 +143,12 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     @staticmethod
     def _derive_kv_bw_params(model_config, cache_config, scheduler_config):
-        """Identical HBM weight-vs-KV parity K_parity = M_weights / b_KV and L0 = K_parity / B."""
+        """Identical HBM weight-vs-KV parity K_parity = M_eff / b_KV and L0 = K_parity / B."""
         if model_config is None:
-            return None, None
+            return None, None, "none"
         hf = getattr(model_config, "hf_text_config", None) or getattr(model_config, "hf_config", None)
         if hf is None:
-            return None, None
+            return None, None, "none"
         try:
             n_layers = int(hf.num_hidden_layers)
             hidden = int(hf.hidden_size)
@@ -162,16 +164,25 @@ class V0ChainScheduler(V0ReplayScheduler):
             qkv_o = 2 * hidden * (n_heads * head_dim) + 2 * hidden * (n_kv * head_dim)
             embed_mult = 1 if getattr(hf, "tie_word_embeddings", False) else 2
             embed = embed_mult * vocab * hidden
-            mlp = 3 * hidden * int(hf.intermediate_size)
-            params = float(n_layers * (qkv_o + mlp) + embed)
+            if getattr(hf, "model_type", None) == "qwen3_moe":
+                params_res = n_layers * (qkv_o + resident_mlp_params_per_layer(hf)) + embed
+                params_act = n_layers * (qkv_o + active_mlp_params_per_layer(hf)) + embed
+                params = math.sqrt(float(params_act) * float(params_res))
+                profile = "qwen3_moe_geomean_weights"
+            else:
+                mlp = 3 * hidden * int(hf.intermediate_size)
+                params = float(n_layers * (qkv_o + mlp) + embed)
+                profile = "dense_weights"
         except (AttributeError, TypeError, ValueError, ZeroDivisionError):
-            return None, None
+            return None, None, "none"
         weight_bytes = params * weight_elem
         kv_bytes_per_tok = 2 * n_layers * n_kv * head_dim * kv_elem
+        # Under TP=2/TP=4, weights and full-attention KV heads shard evenly across ranks,
+        # so the per-rank parity ratio equals the global ratio.
         if weight_bytes <= 0 or kv_bytes_per_tok <= 0:
-            return None, None
+            return None, None, "none"
         kv_parity_tokens = float(weight_bytes) / float(kv_bytes_per_tok)
-        return kv_parity_tokens / float(batch), kv_parity_tokens
+        return kv_parity_tokens / float(batch), kv_parity_tokens, profile
 
     def _index_waiting_sg(self, sg, *, now=None, prepend=False):
         rid = sg.request_id

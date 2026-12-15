@@ -2,6 +2,7 @@
 
 from contextvars import ContextVar
 import ctypes
+import hashlib
 import inspect
 import json
 import os
@@ -14,16 +15,21 @@ CURRENT_XARGS = ContextVar("v0_vanilla_xargs", default=None)
 PENDING_FRONTEND_XARGS = {}
 
 
-def masked_uuid():
+def masked_uuids(expected_count):
     cuda = ctypes.CDLL("libcuda.so.1")
     visible = ctypes.c_int()
     assert cuda.cuInit(0) == 0 and cuda.cuDeviceGetCount(ctypes.byref(visible)) == 0
-    assert visible.value == 1, f"expected 1 visible GPU, got {visible.value}"
-    device = ctypes.c_int()
-    raw = (ctypes.c_ubyte * 16)()
-    assert cuda.cuDeviceGet(ctypes.byref(device), 0) == 0
-    assert cuda.cuDeviceGetUuid(ctypes.byref(raw), device) == 0
-    return "GPU-" + str(uuid.UUID(bytes=bytes(raw)))
+    assert visible.value == expected_count, (
+        f"expected {expected_count} visible GPUs, got {visible.value}"
+    )
+    out = []
+    for idx in range(expected_count):
+        device = ctypes.c_int()
+        raw = (ctypes.c_ubyte * 16)()
+        assert cuda.cuDeviceGet(ctypes.byref(device), idx) == 0
+        assert cuda.cuDeviceGetUuid(ctypes.byref(raw), device) == 0
+        out.append("GPU-" + str(uuid.UUID(bytes=bytes(raw))))
+    return tuple(out)
 
 
 def _assert_vanilla_vllm(expected_vllm_root):
@@ -37,11 +43,33 @@ def _assert_vanilla_vllm(expected_vllm_root):
     return vllm, vllm_file
 
 
-def _install_engine_hooks(mode, receipt_path, gpu_uuid, expected_vllm_root, fit_path, frontend_pid):
+def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root, fit_path, frontend_pid):
     """Install engine-side hooks inside the spawned MQLLMEngine process."""
     assert mode in ("native_v0", "ours_v0"), f"invalid mode: {mode}"
-    assert masked_uuid() == gpu_uuid, "CUDA mask does not match assigned GPU UUID"
+    gpu_uuids = tuple(u for u in gpu_uuids_csv.split(",") if u)
+    assert masked_uuids(len(gpu_uuids)) == gpu_uuids, "CUDA mask does not match assigned GPU UUIDs"
     vllm, vllm_file = _assert_vanilla_vllm(expected_vllm_root)
+
+    import tokenizers
+    import transformers
+    hf_versions = {
+        "transformers": str(transformers.__version__),
+        "tokenizers": str(tokenizers.__version__),
+    }
+    hf_overlay = os.environ.get("V0_ADAPTER_HF_OVERLAY") or None
+    qwen3_moe_file = os.environ.get("V0_ADAPTER_QWEN3_MOE_FILE") or None
+    qwen3_moe_sha256 = None
+    if hf_overlay is not None:
+        ov_path = Path(hf_overlay).resolve()
+        assert Path(transformers.__file__).resolve().is_relative_to(ov_path), "hf overlay did not bind transformers"
+        assert Path(tokenizers.__file__).resolve().is_relative_to(ov_path), "hf overlay did not bind tokenizers"
+    if qwen3_moe_file is not None:
+        q_path = Path(qwen3_moe_file).resolve()
+        assert q_path.is_file(), f"missing qwen3_moe file: {q_path}"
+        qwen3_moe_sha256 = hashlib.sha256(q_path.read_bytes()).hexdigest()
+        from vllm.model_executor.models import ModelRegistry
+        cls_pair = ModelRegistry.resolve_model_cls(["Qwen3MoeForCausalLM"])
+        assert cls_pair[1] == "Qwen3MoeForCausalLM", f"Qwen3MoeForCausalLM not registered: {cls_pair}"
 
     from vllm.engine import llm_engine
     from vllm.engine.multiprocessing import engine as mp_engine
@@ -95,6 +123,14 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuid, expected_vllm_root, fit_
         assert "jitserve" not in sys.modules, "jitserve unexpectedly imported"
         sched = self.scheduler[0]
         engine_pid = os.getpid()
+        parallel = self.parallel_config
+        assert parallel.pipeline_parallel_size == 1 and parallel.tensor_parallel_size == len(gpu_uuids), (
+            f"TP mismatch: parallel={parallel.tensor_parallel_size}, uuids={len(gpu_uuids)}"
+        )
+        if len(gpu_uuids) > 1:
+            assert parallel.distributed_executor_backend == "mp", "TP>1 must use mp backend"
+            assert parallel.disable_custom_all_reduce, "TP>1 on A800 must use NCCL collective path"
+            assert os.environ.get("VLLM_WORKER_MULTIPROC_METHOD") == "spawn", "TP>1 requires spawn"
         receipt = {
             "gate": "PASS",
             "arm": mode,
@@ -102,7 +138,17 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuid, expected_vllm_root, fit_
             "engine_pid": engine_pid,
             "frontend_pid": int(frontend_pid),
             "multiprocess_frontend": engine_pid != int(frontend_pid),
-            "gpu_uuid": gpu_uuid,
+            "gpu_uuid": gpu_uuids[0],
+            "gpu_uuids": list(gpu_uuids),
+            "tensor_parallel_size": int(parallel.tensor_parallel_size),
+            "pipeline_parallel_size": int(parallel.pipeline_parallel_size),
+            "distributed_executor_backend": parallel.distributed_executor_backend,
+            "custom_all_reduce_disabled": bool(parallel.disable_custom_all_reduce),
+            "worker_start_method": os.environ.get("VLLM_WORKER_MULTIPROC_METHOD"),
+            "hf_versions": hf_versions,
+            "hf_overlay": hf_overlay,
+            "qwen3_moe_file": qwen3_moe_file,
+            "qwen3_moe_sha256": qwen3_moe_sha256,
             "vllm_file": str(vllm_file),
             "vllm_version": str(getattr(vllm, "__version__", "unknown")),
             "jitserve_loaded": "jitserve" in sys.modules,
@@ -123,6 +169,7 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuid, expected_vllm_root, fit_
         if mode == "ours_v0":
             receipt.update(
                 ablation="full",
+                kv_bw_profile=sched.kv_bw_profile,
                 kv_bw_crossover=sched.kv_bw_crossover,
                 kv_parity_tokens=sched.kv_parity_tokens,
                 stage0_kv_cap_blocks=sched._workflow_stage0_kv_cap_blocks,
@@ -138,7 +185,7 @@ def run_mp_engine_hook(engine_args, usage_context, ipc_path):
     _install_engine_hooks(
         mode=os.environ["V0_ADAPTER_MODE"],
         receipt_path=os.environ["V0_ADAPTER_RECEIPT"],
-        gpu_uuid=os.environ["V0_ADAPTER_GPU_UUID"],
+        gpu_uuids_csv=os.environ["V0_ADAPTER_GPU_UUIDS"],
         expected_vllm_root=os.environ["V0_ADAPTER_VLLM_ROOT"],
         fit_path=os.environ["V0_ADAPTER_FIT_PATH"],
         frontend_pid=os.environ["V0_ADAPTER_FRONTEND_PID"],
@@ -266,14 +313,14 @@ def install_frontend(expected_vllm_root):
 def main():
     mode = sys.argv[1]
     receipt_path = sys.argv[2]
-    gpu_uuid = sys.argv[3]
+    gpu_uuids_csv = sys.argv[3]
     expected_vllm_root = sys.argv[4]
     fit_path = sys.argv[5]
     serve_argv = sys.argv[6:]
 
     os.environ["V0_ADAPTER_MODE"] = mode
     os.environ["V0_ADAPTER_RECEIPT"] = receipt_path
-    os.environ["V0_ADAPTER_GPU_UUID"] = gpu_uuid
+    os.environ["V0_ADAPTER_GPU_UUIDS"] = gpu_uuids_csv
     os.environ["V0_ADAPTER_VLLM_ROOT"] = expected_vllm_root
     os.environ["V0_ADAPTER_FIT_PATH"] = fit_path
     os.environ["V0_ADAPTER_FRONTEND_PID"] = str(os.getpid())

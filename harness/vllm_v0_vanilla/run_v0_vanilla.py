@@ -1,4 +1,4 @@
-"""Exclusive-GPU launcher & auditor for Vanilla vLLM V0 (native_v0 / ours_v0) replays."""
+"""Exclusive-GPU launcher & auditor for Vanilla vLLM V0 (native_v0 / ours_v0) replays (TP=1/2/4 + Qwen3-MoE)."""
 
 import argparse
 from contextlib import ExitStack
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import signal
 import socket
 import stat
@@ -20,7 +21,12 @@ from urllib.request import urlopen
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("native_v0", "ours_v0"), required=True)
-    ap.add_argument("--gpu-uuid", required=True)
+    ap.add_argument("--gpu-uuid", default=None, help="Single GPU UUID (legacy alias)")
+    ap.add_argument("--gpu-uuids", default=None, help="Comma-separated ordered GPU UUIDs")
+    ap.add_argument("--tp", type=int, default=1)
+    ap.add_argument("--disable-custom-all-reduce", action="store_true")
+    ap.add_argument("--hf-overlay", type=Path, default=None)
+    ap.add_argument("--qwen3-moe-file", type=Path, default=None)
     ap.add_argument("--v0-python", type=Path, required=True)
     ap.add_argument("--client-python", type=Path, required=True)
     ap.add_argument("--vanilla-vllm-pkg", type=Path, required=True)
@@ -36,12 +42,20 @@ def main():
     ap.add_argument("--slots", type=int, default=128)
     ap.add_argument("--max-num-batched-tokens", type=int, default=512)
     ap.add_argument("--memory", type=float, default=0.90)
+    ap.add_argument("--startup-timeout", type=float, default=600.0)
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
 
     sys.path.insert(0, str(args.harness_dir.resolve()))
     from launch_pair import idle, pids, wait_owned_release, wait_run
     from replay_http import audited_trace, dump, load, need, read_json
+
+    raw_uuids = args.gpu_uuids or args.gpu_uuid
+    need(bool(raw_uuids), "must provide --gpu-uuids or --gpu-uuid")
+    uuids = tuple(u.strip() for u in raw_uuids.split(",") if u.strip())
+    need(len(uuids) == args.tp and len(set(uuids)) == args.tp,
+         f"expected {args.tp} distinct GPU UUIDs, got {uuids}")
+    devs = [SimpleNamespace(gpu=u, gpu_uuid=u) for u in uuids]
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     need(hard == resource.RLIM_INFINITY or hard >= 65536, "insufficient NOFILE hard limit")
@@ -50,7 +64,6 @@ def main():
 
     out = args.out.resolve()
     out.mkdir(exist_ok=False)
-    dev = SimpleNamespace(gpu=args.gpu_uuid, gpu_uuid=args.gpu_uuid)
     _, _, manifest = load(args.study.resolve(), args.workload.resolve(), args.window, args.smoke)
 
     with socket.socket() as sock:
@@ -75,7 +88,11 @@ def main():
     )
     env.pop("RAY_ADDRESS", None)
     env.pop("VLLM_USE_V1", None)
-    import shutil
+    if args.tp > 1:
+        env["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
+        env["NCCL_SOCKET_IFNAME"] = "lo"
+        env["GLOO_SOCKET_IFNAME"] = "lo"
+
     ipc_tmp = Path(f"/tmp/xty_v0_{os.getpid()}_{port}")
     ipc_tmp.mkdir(parents=True, exist_ok=True)
     for key, leaf in (
@@ -90,17 +107,34 @@ def main():
     env["TMPDIR"] = str(ipc_tmp)
 
     server_env = dict(env)
-    server_env["PYTHONPATH"] = os.pathsep.join([
+    py_paths = [
         str(args.vanilla_vllm_pkg.resolve()),
         str(here),
         str(args.programs_dir.resolve()),
-    ])
+    ]
+    if args.hf_overlay is not None:
+        ov = str(args.hf_overlay.resolve())
+        py_paths.insert(1, ov)
+        server_env["V0_ADAPTER_HF_OVERLAY"] = ov
+    else:
+        server_env.pop("V0_ADAPTER_HF_OVERLAY", None)
+    if args.qwen3_moe_file is not None:
+        qfile = str(args.qwen3_moe_file.resolve())
+        qsite = str((here / "qwen3_site").resolve())
+        py_paths.insert(0, qsite)
+        server_env["V0_ADAPTER_QWEN3_MOE_FILE"] = qfile
+    else:
+        server_env.pop("V0_ADAPTER_QWEN3_MOE_FILE", None)
+    server_env["PYTHONPATH"] = os.pathsep.join(py_paths)
+
     client_env = dict(env)
     client_env.pop("PYTHONPATH", None)
+    client_env.pop("V0_ADAPTER_HF_OVERLAY", None)
+    client_env.pop("V0_ADAPTER_QWEN3_MOE_FILE", None)
 
     argv = [
         str(args.v0_python), "-B", str(here / "v0_entry.py"),
-        args.mode, str(receipt_path), args.gpu_uuid,
+        args.mode, str(receipt_path), ",".join(uuids),
         str(args.expected_vllm_root.resolve()), str(args.fit_path.resolve()),
         "--model", str(args.model.resolve()),
         "--served-model-name", "ours1-replay",
@@ -114,10 +148,19 @@ def main():
         "--gpu-memory-utilization", str(args.memory),
         "--swap-space", "8",
         "--disable-log-requests",
+        "--tensor-parallel-size", str(args.tp),
     ]
+    if args.tp > 1:
+        argv += ["--distributed-executor-backend", "mp"]
+    if args.disable_custom_all_reduce or args.tp > 1:
+        argv += ["--disable-custom-all-reduce"]
+
     dump(out / "SERVER_CONFIG.json", dict(
-        arm=args.mode, argv=argv, gpu_uuid=args.gpu_uuid, manifest=manifest,
+        arm=args.mode, argv=argv, gpu_uuid=uuids[0], gpu_uuids=list(uuids),
+        tensor_parallel_size=args.tp, manifest=manifest,
         expected_vllm_root=str(args.expected_vllm_root.resolve()),
+        hf_overlay=str(args.hf_overlay.resolve()) if args.hf_overlay else None,
+        qwen3_moe_file=str(args.qwen3_moe_file.resolve()) if args.qwen3_moe_file else None,
     ))
 
     def interrupted(signum, _frame):
@@ -128,13 +171,15 @@ def main():
 
     with ExitStack() as stack:
         stack.callback(shutil.rmtree, ipc_tmp, True)
-        fd = os.open(f"/tmp/xty_ours1_{args.gpu_uuid}.lock",
-                     os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
-        stack.callback(os.close, fd)
-        st = os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid(), "foreign GPU lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        idle(dev)
+        for u in sorted(uuids):
+            fd = os.open(f"/tmp/xty_ours1_{u}.lock",
+                         os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+            stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid(), "foreign GPU lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for dev in devs:
+            idle(dev)
 
         server_log = stack.enter_context((out / "server.log").open("x"))
         client_log = stack.enter_context((out / "client.log").open("x"))
@@ -142,7 +187,7 @@ def main():
                                   stderr=subprocess.STDOUT, start_new_session=True)
         client = None
         try:
-            deadline = time.monotonic() + 300
+            deadline = time.monotonic() + float(args.startup_timeout)
             while True:
                 need(server.poll() is None and time.monotonic() < deadline,
                      "vanilla V0 server failed to become ready; inspect server.log")
@@ -152,22 +197,25 @@ def main():
                             break
                 except OSError:
                     pass
-                time.sleep(0.8)
+                time.sleep(1.0)
 
             runtime, _ = read_json(receipt_path)
             need(runtime["gate"] == "PASS" and runtime["arm"] == args.mode
                  and runtime.get("multiprocess_frontend") is True
                  and runtime.get("frontend_pid") == server.pid
                  and runtime.get("engine_pid") != server.pid
+                 and runtime.get("tensor_parallel_size") == args.tp
+                 and runtime.get("gpu_uuids") == list(uuids)
                  and not runtime["jitserve_loaded"],
                  "invalid vanilla V0 engine receipt")
             print(f"VANILLA_V0_ENGINE_PASS={args.mode}", json.dumps(runtime), flush=True)
 
             def ownership():
                 need(server.poll() is None, "vanilla V0 server stopped during replay")
-                running = pids(dev.gpu)
-                need(bool(running) and all(os.getpgid(p) == server.pid for p in running),
-                     "GPU compute processes not exclusively from this server")
+                for dev in devs:
+                    running = pids(dev.gpu)
+                    need(bool(running) and all(os.getpgid(p) == server.pid for p in running),
+                         f"GPU {dev.gpu} compute processes not exclusively from this server")
 
             ownership()
             client_argv = [
@@ -194,11 +242,12 @@ def main():
             except ProcessLookupError:
                 pass
             try:
-                server.wait(timeout=25)
+                server.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 os.killpg(server.pid, signal.SIGKILL)
                 server.wait(timeout=10)
-            wait_owned_release(dev, out, server.pid)
+            for dev in devs:
+                wait_owned_release(dev, out, server.pid)
 
     result, attempted, finished = audited_trace(out / "http")
     need(result["manifest"] == manifest and bool(finished), "missing comparable replay receipts")
