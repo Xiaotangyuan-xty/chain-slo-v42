@@ -1,0 +1,41 @@
+{
+  "arm": "native_v0",
+  "block_size": 16,
+  "chunked_prefill": true,
+  "cpu_blocks": 4096,
+  "custom_all_reduce_disabled": true,
+  "distributed_executor_backend": "mp",
+  "enforce_eager": false,
+  "engine_pid": 368575,
+  "frontend_pid": 368275,
+  "gate": "PASS",
+  "gpu_blocks": 19650,
+  "gpu_uuid": "GPU-7c618f27-75ca-fef6-5e58-b1551d2e6b3c",
+  "gpu_uuids": [
+    "GPU-7c618f27-75ca-fef6-5e58-b1551d2e6b3c",
+    "GPU-ff0aed64-da7b-587e-2231-5479d391f416"
+  ],
+  "hf_overlay": null,
+  "hf_versions": {
+    "tokenizers": "0.20.3",
+    "transformers": "4.45.2"
+  },
+  "jitserve_loaded": false,
+  "kv_capacity_tokens": 314400,
+  "max_model_len": 8192,
+  "max_num_batched_tokens": 512,
+  "multiprocess_frontend": true,
+  "pid": 368575,
+  "pipeline_parallel_size": 1,
+  "policy": "fcfs",
+  "qwen3_moe_file": null,
+  "qwen3_moe_sha256": null,
+  "scheduler": "v0_scheduler.V0ReplayScheduler",
+  "slots": 128,
+  "swap_bytes": 8589934592,
+  "tensor_parallel_size": 2,
+  "use_async_output_proc": true,
+  "vllm_file": "/mnt/nvme1/xty/jitserve_official_anew/.venv/lib/python3.12/site-packages/vllm_pre_built/__init__.py",
+  "vllm_version": "0.6.3.post2.dev125+g32176fee",
+  "worker_start_method": "spawn"
+}

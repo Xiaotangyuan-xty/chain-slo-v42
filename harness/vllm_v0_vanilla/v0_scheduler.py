@@ -72,6 +72,14 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     _init_model_config = None
     _init_fit_path = None
+    _init_ablation = "full"
+
+    ABLATION_FLAGS = {
+        "full": (True, True),
+        "plus_a": (False, False),
+        "plus_ab": (True, False),
+        "plus_ac": (False, True),
+    }
 
     def __init__(self, scheduler_config, cache_config, lora_config,
                  pipeline_parallel_size=1, output_proc_callback=None):
@@ -84,16 +92,24 @@ class V0ChainScheduler(V0ReplayScheduler):
         self.max_num_active_reqs = int(scheduler_config.max_num_seqs)
         self.current_step = 0
 
+        ablation = str(self._init_ablation or "full")
+        if ablation not in self.ABLATION_FLAGS:
+            raise ValueError(f"Unsupported V0ChainScheduler ablation: {ablation}")
+        enable_kv_bw_work, enable_kv_knee_cap = self.ABLATION_FLAGS[ablation]
+        self.ablation = ablation
+        self.kv_bw_work_enabled = enable_kv_bw_work
+        self.kv_knee_cap_enabled = enable_kv_knee_cap
+
         model_config = self._init_model_config
-        kv_bw_crossover, kv_parity_tokens, kv_bw_profile = self._derive_kv_bw_params(
+        derived_crossover, kv_parity_tokens, kv_bw_profile = self._derive_kv_bw_params(
             model_config, cache_config, scheduler_config
         )
-        self.kv_bw_crossover = kv_bw_crossover
         self.kv_parity_tokens = kv_parity_tokens
         self.kv_bw_profile = kv_bw_profile
+        self.kv_bw_crossover = derived_crossover if enable_kv_bw_work else None
         self._workflow_stage0_kv_cap_blocks = (
             max(1, int(kv_parity_tokens / (2.0 * self.block_size)))
-            if kv_parity_tokens is not None
+            if enable_kv_knee_cap and kv_parity_tokens is not None
             else None
         )
 
@@ -103,11 +119,21 @@ class V0ChainScheduler(V0ReplayScheduler):
             include_future_work=True,
             include_future_critical=True,
             include_future_credit=True,
-            kv_bw_crossover=kv_bw_crossover,
+            kv_bw_crossover=self.kv_bw_crossover,
         )
         if not fit.records:
             raise ValueError("Ours v2 V0 requires a nonempty frozen FIT bank")
         self.fit_sha256 = fit.fit_sha256
+
+        if enable_kv_bw_work:
+            assert self.kv_bw_crossover is not None and self.kv_bw_crossover > 0
+            assert fit.kv_bw_crossover == self.kv_bw_crossover
+        else:
+            assert self.kv_bw_crossover is None and fit.kv_bw_crossover is None
+        if enable_kv_knee_cap:
+            assert self._workflow_stage0_kv_cap_blocks is not None and self._workflow_stage0_kv_cap_blocks > 0
+        else:
+            assert self._workflow_stage0_kv_cap_blocks is None
 
         self.workflow_planner = WorkflowPlanner(
             fit, wide_hold_seconds=0.0, ablation="full",
@@ -130,10 +156,14 @@ class V0ChainScheduler(V0ReplayScheduler):
         self._workflow_invalid_metadata = set()
 
         logger.info(
-            "Ours v2 V0 scheduler initialized: fit_records=%d, kv_bw_crossover=%s, "
-            "stage0_kv_cap_blocks=%s, gpu_blocks=%d, block_size=%d, slots=%d, fit_sha256=%s",
+            "Ours v2 V0 scheduler initialized: ablation=%s, kv_bw_work=%s, kv_knee_cap=%s, "
+            "fit_records=%d, kv_bw_crossover=%s, stage0_kv_cap_blocks=%s, gpu_blocks=%d, "
+            "block_size=%d, slots=%d, fit_sha256=%s",
+            self.ablation,
+            self.kv_bw_work_enabled,
+            self.kv_knee_cap_enabled,
             fit.active_fit_record_count,
-            f"{kv_bw_crossover:.1f}" if kv_bw_crossover else "off",
+            f"{self.kv_bw_crossover:.1f}" if self.kv_bw_crossover else "off",
             self._workflow_stage0_kv_cap_blocks,
             self.block_manager.num_total_gpu_blocks,
             self.block_size,

@@ -21,6 +21,7 @@ from urllib.request import urlopen
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("native_v0", "ours_v0"), required=True)
+    ap.add_argument("--ablation", choices=("full", "plus_a", "plus_ab", "plus_ac"), default="full")
     ap.add_argument("--gpu-uuid", default=None, help="Single GPU UUID (legacy alias)")
     ap.add_argument("--gpu-uuids", default=None, help="Comma-separated ordered GPU UUIDs")
     ap.add_argument("--tp", type=int, default=1)
@@ -126,6 +127,7 @@ def main():
     else:
         server_env.pop("V0_ADAPTER_QWEN3_MOE_FILE", None)
     server_env["PYTHONPATH"] = os.pathsep.join(py_paths)
+    server_env["V0_ADAPTER_ABLATION"] = args.ablation
 
     client_env = dict(env)
     client_env.pop("PYTHONPATH", None)
@@ -208,6 +210,22 @@ def main():
                  and runtime.get("gpu_uuids") == list(uuids)
                  and not runtime["jitserve_loaded"],
                  "invalid vanilla V0 engine receipt")
+            if args.mode == "ours_v0":
+                exp_b, exp_c = {
+                    "full": (True, True),
+                    "plus_a": (False, False),
+                    "plus_ab": (True, False),
+                    "plus_ac": (False, True),
+                }[args.ablation]
+                need(
+                    runtime.get("ablation") == args.ablation
+                    and runtime.get("kv_bw_work_enabled") is exp_b
+                    and runtime.get("kv_knee_cap_enabled") is exp_c
+                    and (runtime.get("kv_bw_crossover") is not None) is exp_b
+                    and (runtime.get("fit_kv_bw_crossover") is not None) is exp_b
+                    and (runtime.get("stage0_kv_cap_blocks") is not None) is exp_c,
+                    f"ablation switch mismatch in receipt: expected {args.ablation} (B={exp_b}, C={exp_c}), got {runtime}",
+                )
             print(f"VANILLA_V0_ENGINE_PASS={args.mode}", json.dumps(runtime), flush=True)
 
             def ownership():

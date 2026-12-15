@@ -1,0 +1,37 @@
+{
+  "gate": "PASS",
+  "arm": "autellix",
+  "gpu_uuid": "GPU-264e0750-4609-8b6f-d9b7-e596bd0732a0",
+  "gpu_uuids": [
+    "GPU-264e0750-4609-8b6f-d9b7-e596bd0732a0",
+    "GPU-f870043d-4cc4-ef83-1d57-c8657db1d10e"
+  ],
+  "tensor_parallel_size": 2,
+  "pipeline_parallel_size": 1,
+  "custom_all_reduce_disabled": true,
+  "worker_start_method": "spawn",
+  "hf_versions": {
+    "transformers": "4.45.2",
+    "tokenizers": "0.20.3"
+  },
+  "hf_overlay": null,
+  "pid": 916692,
+  "scheduler": "vllm.core.scheduler.Scheduler",
+  "policy_class": "LASPolicy",
+  "scheduling_policy": "autellix",
+  "use_prediction": false,
+  "use_graph_matching": false,
+  "use_online_refinement": false,
+  "chunked_prefill": true,
+  "swap_bytes": 8589934592.0,
+  "gpu_blocks": 19650,
+  "block_size": 16,
+  "kv_capacity_tokens": 314400,
+  "cpu_blocks": 4096,
+  "slots": 128,
+  "max_num_batched_tokens": 512,
+  "max_model_len": 8192,
+  "enforce_eager": false,
+  "use_async_output_proc": true,
+  "observer": "output-only"
+}

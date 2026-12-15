@@ -112,6 +112,7 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
         if mode == "ours_v0":
             V0ChainScheduler._init_model_config = model_config
             V0ChainScheduler._init_fit_path = fit_path
+            V0ChainScheduler._init_ablation = os.environ.get("V0_ADAPTER_ABLATION", "full")
             llm_engine.Scheduler = V0ChainScheduler
         else:
             llm_engine.Scheduler = V0ReplayScheduler
@@ -168,9 +169,12 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
         }
         if mode == "ours_v0":
             receipt.update(
-                ablation="full",
+                ablation=sched.ablation,
+                kv_bw_work_enabled=bool(sched.kv_bw_work_enabled),
+                kv_knee_cap_enabled=bool(sched.kv_knee_cap_enabled),
                 kv_bw_profile=sched.kv_bw_profile,
                 kv_bw_crossover=sched.kv_bw_crossover,
+                fit_kv_bw_crossover=sched.workflow_planner.forecaster.kv_bw_crossover,
                 kv_parity_tokens=sched.kv_parity_tokens,
                 stage0_kv_cap_blocks=sched._workflow_stage0_kv_cap_blocks,
                 fit_sha256=sched.fit_sha256,

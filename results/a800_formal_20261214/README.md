@@ -1,13 +1,13 @@
 # A800 Formal 1800s Evaluation Results (2026-12-15)
 
-All **99 formal 1800-second runs + 11 ablations** below are audited replays (`gate == PASS`, `swap_aborts == 0`) on A800-SXM4-80GB.
-All 4 models (`Llama-3.1-8B TP=1`, `Qwen2.5-14B TP=2`, `Qwen3-30B-A3B TP=2 MoE`, `Llama-3.1-70B TP=4`) now have **complete same-engine vLLM V0 (`0.6.3.post2`, `mbt=512`, `slots=128`, exact per-model KV block capacity)** comparisons across 6–7 systems.
+All **117 formal 1800-second main runs + 6 V0-MP ablations + 11 V1 ablations** below are audited replays (`gate == PASS`, `swap_aborts == 0`) on A800-SXM4-80GB.
+All **5 models** (`Llama-3.1-8B TP=1`, `Qwen2.5-14B TP=2`, `Qwen3-30B-A3B TP=2 MoE`, `Qwen2.5-32B TP=2`, `Llama-3.1-70B TP=4`) have **complete same-engine vLLM V0 (`0.6.3.post2`, `mbt=512`, `slots=128`, exact per-model KV block capacity)** comparisons across 6–7 systems.
 
-- **Full structured metrics (99 formal runs + 11 ablations, including per-domain & per-depth slices)**: [`SUMMARY_ALL_MODELS.json`](SUMMARY_ALL_MODELS.json)
+- **Full structured metrics (117 main runs + 17 ablations, including per-domain & per-depth slices)**: [`SUMMARY_ALL_MODELS.json`](SUMMARY_ALL_MODELS.json)
 - **Flat CSV table**: [`SUMMARY_ALL_MODELS.csv`](SUMMARY_ALL_MODELS.csv)
 - **Llama-3.1-8B 7-system unified vLLM V0 summary**: [`SUMMARY_LLAMA8B_7SYS_V0.json`](SUMMARY_LLAMA8B_7SYS_V0.json)
 - **Per-run audited JSON receipts (`SINGLE.json`, `RESULT.json`, `ENGINE_CONFIG.json`)**: [`receipts/`](receipts/)
-- **Vanilla vLLM V0 (`0.6.3.post2`, multiprocess frontend, TP=1/2/4 + zero-optimization Qwen3-MoE registration) adapter**: [`../../harness/vllm_v0_vanilla/`](../../harness/vllm_v0_vanilla/)
+- **Vanilla vLLM V0 (`0.6.3.post2`, multiprocess frontend, TP=1/2/4, ablation switches, zero-optimization Qwen3-MoE registration) adapter**: [`../../harness/vllm_v0_vanilla/`](../../harness/vllm_v0_vanilla/)
 
 ## 1. Llama-3.1-8B (TP=1) — 7-System Unified vLLM V0 (`gpu_blocks=28,214` / `451,424` KV tok)
 
@@ -87,7 +87,32 @@ All 6 systems run on vLLM V0 (`0.6.3.post2`, `TP=2`, `mbt=512`, `custom_all_redu
 | 2.4 | `sarathi` | Sarathi-Serve (vLLM V0 0.6.3.post2 + qwen3_moe) | **238.11** | 49/4320 (1.1%) | 96.92% | 636.4 | 98.2 / 13.66% | 145.6 / 212.2 |
 | 2.4 | `autellix` | Autellix (vLLM V0 0.6.3.post2 + qwen3_moe, LAS) | **113.17** | 26/4320 (0.6%) | 98.31% | 560.6 | 101.7 / 13.86% | 165.9 / 274.9 |
 
-## 4. Llama-3.1-70B-Instruct (TP=4) — 6-System Unified vLLM V0 (`gpu_blocks=29,425` / `470,800` KV tok)
+## 4. Qwen2.5-32B-Instruct (TP=2) — 6-System Unified vLLM V0 (`gpu_blocks=19,650` / `314,400` KV tok)
+
+All 6 systems run on vLLM V0 (`0.6.3.post2`, `TP=2`, `mbt=512`, `custom_all_reduce_disabled=True`, exact `19,650` KV blocks).
+
+| Rate (wf/s) | System | Engine | Credit/s | Timely / Arrived | Leakage | Out tok/s | Running / KV% | TPOT P50 / P95 (ms) |
+|---:|---|---|---:|---:|---:|---:|---:|---:|
+| 1.6 | `ours_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **8,882.04** | 1341/2880 (46.6%) | 8.54% | 700.3 | 71.1 / 24.37% | 104.7 / 109.4 |
+| 1.6 | `jitserve` | JITServe (vLLM V0 0.6.3.post2) | **5,247.54** | 735/2880 (25.5%) | 26.59% | 522.1 | 72.4 / 29.68% | 141.9 / 178.6 |
+| 1.6 | `ltr` | LTR (vLLM V0 0.6.3.post2, SJF+QRF) | **3,377.48** | 512/2880 (17.8%) | 57.73% | 632.1 | 86.0 / 32.82% | 136.4 / 176.7 |
+| 1.6 | `fcfs_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **533.17** | 87/2880 (3.0%) | 94.84% | 804.7 | 83.5 / 35.02% | 107.0 / 109.5 |
+| 1.6 | `sarathi` | Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512) | **361.24** | 66/2880 (2.3%) | 95.21% | 608.2 | 90.0 / 35.99% | 143.1 / 225.7 |
+| 1.6 | `autellix` | Autellix (vLLM V0 0.6.3.post2, LAS) | **325.51** | 60/2880 (2.1%) | 95.41% | 573.6 | 90.9 / 36.26% | 167.1 / 210.0 |
+| 2.0 | `ours_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **9,099.95** | 1487/3600 (41.3%) | 7.27% | 711.4 | 72.0 / 21.48% | 104.5 / 108.0 |
+| 2.0 | `jitserve` | JITServe (vLLM V0 0.6.3.post2) | **5,286.02** | 731/3600 (20.3%) | 29.53% | 553.4 | 74.4 / 30.48% | 130.6 / 176.0 |
+| 2.0 | `ltr` | LTR (vLLM V0 0.6.3.post2, SJF+QRF) | **3,584.54** | 534/3600 (14.8%) | 59.45% | 712.3 | 90.3 / 33.31% | 126.8 / 159.2 |
+| 2.0 | `fcfs_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **295.59** | 55/3600 (1.5%) | 97.18% | 829.8 | 86.5 / 35.57% | 107.4 / 110.1 |
+| 2.0 | `sarathi` | Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512) | **198.40** | 39/3600 (1.1%) | 97.46% | 632.3 | 90.6 / 36.45% | 140.9 / 204.3 |
+| 2.0 | `autellix` | Autellix (vLLM V0 0.6.3.post2, LAS) | **265.40** | 50/3600 (1.4%) | 96.41% | 597.0 | 89.7 / 36.29% | 139.0 / 237.6 |
+| 2.4 | `ours_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **9,119.69** | 1587/4320 (36.7%) | 5.85% | 704.3 | 72.4 / 19.43% | 105.1 / 117.5 |
+| 2.4 | `jitserve` | JITServe (vLLM V0 0.6.3.post2) | **6,038.42** | 730/4320 (16.9%) | 16.98% | 505.3 | 65.7 / 31.02% | 126.2 / 169.8 |
+| 2.4 | `ltr` | LTR (vLLM V0 0.6.3.post2, SJF+QRF) | **2,715.71** | 382/4320 (8.8%) | 63.14% | 598.0 | 91.6 / 33.71% | 141.3 / 231.6 |
+| 2.4 | `fcfs_v0_mp` | vLLM V0 0.6.3.post2 (vanilla MP) | **117.75** | 28/4320 (0.7%) | 98.80% | 802.0 | 92.1 / 36.62% | 116.8 / 146.0 |
+| 2.4 | `sarathi` | Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512) | **130.02** | 31/4320 (0.7%) | 98.24% | 612.3 | 94.4 / 37.01% | 144.3 / 238.8 |
+| 2.4 | `autellix` | Autellix (vLLM V0 0.6.3.post2, LAS) | **152.48** | 36/4320 (0.8%) | 97.91% | 603.9 | 94.9 / 37.12% | 148.3 / 257.0 |
+
+## 5. Llama-3.1-70B-Instruct (TP=4) — 6-System Unified vLLM V0 (`gpu_blocks=29,425` / `470,800` KV tok)
 
 All 6 systems run on vLLM V0 (`0.6.3.post2`, `TP=4`, `mbt=512`, `custom_all_reduce_disabled=True`, exact `29,425` KV blocks).
 
@@ -112,7 +137,24 @@ All 6 systems run on vLLM V0 (`0.6.3.post2`, `TP=4`, `mbt=512`, `custom_all_redu
 | 2.4 | `sarathi` | Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512) | **97.54** | 24/4320 (0.6%) | 98.41% | 532.5 | 103.5 / 24.65% | 191.1 / 290.4 |
 | 2.4 | `autellix` | Autellix (vLLM V0 0.6.3.post2, LAS) | **97.54** | 24/4320 (0.6%) | 98.44% | 540.7 | 102.9 / 24.59% | 183.8 / 298.3 |
 
-## 5. Legacy vLLM V1 (`0.32.0`) Reference Runs (Archive)
+## 6. Unified vLLM V0-MP Additive & 2×2 Ablation Study — Llama-3.1-8B (2.0 & 2.4 wf/s, 1800s)
+
+All ablations run on the exact same unmodified vLLM V0-MP (`0.6.3.post2`, `slots=128`, `mbt=512`, `gpu_blocks=28,214`) with runtime receipt assertions confirming exact component toggles (`B = HBM KV-BW Work`, `C = Stage-0 HBM KV-Knee Cap`).
+
+| Rate (wf/s) | Config | B (`KV-BW Work`) | C (`KV-Knee Cap`) | Credit/s | Timely / Arrived | Leakage | Out tok/s | Running / KV% | TPOT P50 / P95 (ms) |
+|---:|---|:-:|:-:|---:|---:|---:|---:|---:|---:|
+| 2.0 | `Base` (`fcfs_v0_mp`) | OFF | OFF | **2,970.97** | 413/3600 (11.5%) | 85.03% | 1,497.6 | 82.0 / 23.8% | 54.0 / 56.1 |
+| 2.0 | `+A` (`plus_a`) | OFF | OFF | **16,823.02** | 1930/3600 (53.6%) | 4.58% | 1,222.5 | 68.6 / 23.44% | 54.6 / 67.4 |
+| 2.0 | `+AC` (`plus_ac`) | OFF | ON (`3,829`) | **14,949.42** | 1820/3600 (50.6%) | 1.58% | 1,026.8 | 41.6 / 14.31% | 39.9 / 50.9 |
+| 2.0 | `+AB` (`plus_ab`) | ON (`957.25`) | OFF | **17,658.03** | 2639/3600 (73.3%) | 4.80% | 1,385.8 | 80.5 / 18.94% | 55.7 / 67.4 |
+| 2.0 | `+ABC` (`ours_v0_mp`) | ON (`957.25`) | ON (`3,829`) | **18,573.95** | 2866/3600 (79.6%) | 1.50% | 1,423.0 | 62.7 / 13.53% | 44.0 / 51.0 |
+| 2.4 | `Base` (`fcfs_v0_mp`) | OFF | OFF | **1,855.30** | 272/4320 (6.3%) | 90.80% | 1,550.2 | 84.6 / 24.22% | 54.1 / 57.2 |
+| 2.4 | `+A` (`plus_a`) | OFF | OFF | **16,178.40** | 1769/4320 (41.0%) | 5.69% | 1,176.1 | 67.0 / 24.21% | 55.9 / 60.6 |
+| 2.4 | `+AC` (`plus_ac`) | OFF | ON (`3,829`) | **14,024.09** | 1570/4320 (36.3%) | 1.56% | 941.7 | 39.2 / 14.5% | 40.6 / 52.3 |
+| 2.4 | `+AB` (`plus_ab`) | ON (`957.25`) | OFF | **19,774.47** | 3133/4320 (72.5%) | 3.61% | 1,549.7 | 81.7 / 17.37% | 52.1 / 55.3 |
+| 2.4 | `+ABC` (`ours_v0_mp`) | ON (`957.25`) | ON (`3,829`) | **19,410.80** | 3237/4320 (74.9%) | 1.37% | 1,513.4 | 71.0 / 13.19% | 47.1 / 53.2 |
+
+## 7. Legacy vLLM V1 (`0.32.0`) Reference Runs (Archive)
 
 | Model | TP | Rate (wf/s) | System | Credit/s | Timely / Arrived | Leakage | Out tok/s | TPOT P50 / P95 (ms) |
 |---|---:|---:|---|---:|---:|---:|---:|---:|
@@ -141,7 +183,7 @@ All 6 systems run on vLLM V0 (`0.6.3.post2`, `TP=4`, `mbt=512`, `custom_all_redu
 | Llama-3.1-70B-Instruct | 4 | 2.4 | `fcfs_v1` | **112.75** | 29/4320 (0.7%) | 98.72% | 745.8 | 169.0 / 231.5 |
 | Llama-3.1-70B-Instruct | 4 | 2.4 | `ours_v1` | **6,845.07** | 1307/4320 (30.2%) | 16.23% | 623.3 | 201.8 / 292.4 |
 
-## 6. Ours v2 Ablations — Llama-3.1-8B (2.0 wf/s, 1800s, vLLM V1)
+## 8. Legacy Ours v2 Ablations — Llama-3.1-8B (2.0 wf/s, 1800s, vLLM V1 Archive)
 
 | Ablation | Credit/s | Timely / Arrived | Out tok/s | Gate |
 |---|---:|---:|---:|---|

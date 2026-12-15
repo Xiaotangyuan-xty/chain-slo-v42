@@ -16899,6 +16899,4071 @@
       }
     },
     {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ours_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ours_v0_qwen32b_tp2_r1p6_1800s_j1178",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 8882.04,
+      "timely": 1341,
+      "complete": 1350,
+      "arrived": 2880,
+      "late_completed": 9,
+      "timely_rate_pct": 46.56,
+      "credited_weighted_tok_s": 8882.04,
+      "uncredited_before_dl_tok_s": 780.62,
+      "uncredited_after_dl_tok_s": 48.99,
+      "total_weighted_tok_s": 9711.65,
+      "leakage_pct": 8.54,
+      "http_prompt_tok_s": 4109.1,
+      "http_out_tok_s": 700.3,
+      "server_prompt_tok_s": 3992.1,
+      "server_gen_tok_s": 673.5,
+      "avg_running": 71.1,
+      "avg_kv_pct": 24.37,
+      "tpot_p50_ms": 104.687,
+      "tpot_p95_ms": 109.354,
+      "tpot_bins_p50_ms": [
+        103.933,
+        104.124,
+        104.839,
+        105.333,
+        104.863,
+        105.071
+      ],
+      "s0_ttft_p50_s": 10.837,
+      "sgt0_ttft_p50_s": 3.798,
+      "sgt0_ttft_p95_s": 59.302,
+      "e2e_p50_s": 108.207,
+      "e2e_p95_s": 257.28,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 1350,
+          "credit": 15987671,
+          "credit_per_second": 8882.039444444445,
+          "emitted_tokens": 1260579,
+          "timely": 1341,
+          "timely_rate": 0.465625
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 66,
+          "credit": 729102,
+          "credit_per_second": 405.0566666666667,
+          "emitted_tokens": 74126,
+          "timely": 65,
+          "timely_rate": 0.22569444444444445
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 251,
+          "credit": 2266837,
+          "credit_per_second": 1259.3538888888888,
+          "emitted_tokens": 186245,
+          "timely": 249,
+          "timely_rate": 0.4322916666666667
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 564,
+          "credit": 6460367,
+          "credit_per_second": 3589.092777777778,
+          "emitted_tokens": 490913,
+          "timely": 562,
+          "timely_rate": 0.4878472222222222
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 154,
+          "credit": 1945976,
+          "credit_per_second": 1081.0977777777778,
+          "emitted_tokens": 146400,
+          "timely": 154,
+          "timely_rate": 0.5347222222222222
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 315,
+          "credit": 4585389,
+          "credit_per_second": 2547.4383333333335,
+          "emitted_tokens": 362895,
+          "timely": 311,
+          "timely_rate": 0.5399305555555556
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 420,
+          "credit": 3732408,
+          "credit_per_second": 2073.56,
+          "emitted_tokens": 291696,
+          "timely": 419,
+          "timely_rate": 0.5819444444444445
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 114,
+          "credit": 3412912,
+          "credit_per_second": 1896.0622222222223,
+          "emitted_tokens": 251047,
+          "timely": 114,
+          "timely_rate": 0.15833333333333333
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 380,
+          "credit": 3709434,
+          "credit_per_second": 2060.7966666666666,
+          "emitted_tokens": 325304,
+          "timely": 377,
+          "timely_rate": 0.5236111111111111
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 436,
+          "credit": 5132917,
+          "credit_per_second": 2851.6205555555557,
+          "emitted_tokens": 392532,
+          "timely": 431,
+          "timely_rate": 0.5986111111111111
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 150,
+          "credit": 974270,
+          "credit_per_second": 541.2611111111111,
+          "emitted_tokens": 76006,
+          "timely": 150,
+          "timely_rate": 0.5208333333333334
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 135,
+          "credit": 1752760,
+          "credit_per_second": 973.7555555555556,
+          "emitted_tokens": 156905,
+          "timely": 132,
+          "timely_rate": 0.4583333333333333
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 154,
+          "credit": 1945976,
+          "credit_per_second": 1081.0977777777778,
+          "emitted_tokens": 146400,
+          "timely": 154,
+          "timely_rate": 0.5347222222222222
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 132,
+          "credit": 980587,
+          "credit_per_second": 544.7705555555556,
+          "emitted_tokens": 73588,
+          "timely": 132,
+          "timely_rate": 0.4583333333333333
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 153,
+          "credit": 1391253,
+          "credit_per_second": 772.9183333333333,
+          "emitted_tokens": 93964,
+          "timely": 153,
+          "timely_rate": 0.53125
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 180,
+          "credit": 2832629,
+          "credit_per_second": 1573.6827777777778,
+          "emitted_tokens": 205990,
+          "timely": 179,
+          "timely_rate": 0.6215277777777778
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 119,
+          "credit": 1286250,
+          "credit_per_second": 714.5833333333334,
+          "emitted_tokens": 112657,
+          "timely": 117,
+          "timely_rate": 0.40625
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 128,
+          "credit": 1771646,
+          "credit_per_second": 984.2477777777777,
+          "emitted_tokens": 141363,
+          "timely": 126,
+          "timely_rate": 0.4375
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 66,
+          "credit": 729102,
+          "credit_per_second": 405.0566666666667,
+          "emitted_tokens": 74126,
+          "timely": 65,
+          "timely_rate": 0.22569444444444445
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 133,
+          "credit": 2323198,
+          "credit_per_second": 1290.6655555555556,
+          "emitted_tokens": 179580,
+          "timely": 133,
+          "timely_rate": 0.4618055555555556
+        }
+      },
+      "ablation": "full",
+      "kv_bw_work_enabled": true,
+      "kv_knee_cap_enabled": true,
+      "fit_kv_bw_crossover": 1952.8125,
+      "stage0_kv_cap_blocks": 7811
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ours_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ours_v0_qwen32b_tp2_r2p0_1800s_j1179",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 9099.95,
+      "timely": 1487,
+      "complete": 1500,
+      "arrived": 3600,
+      "late_completed": 13,
+      "timely_rate_pct": 41.31,
+      "credited_weighted_tok_s": 9099.95,
+      "uncredited_before_dl_tok_s": 661.64,
+      "uncredited_after_dl_tok_s": 51.46,
+      "total_weighted_tok_s": 9813.04,
+      "leakage_pct": 7.27,
+      "http_prompt_tok_s": 4121.7,
+      "http_out_tok_s": 711.4,
+      "server_prompt_tok_s": 3999.9,
+      "server_gen_tok_s": 683.5,
+      "avg_running": 72.0,
+      "avg_kv_pct": 21.48,
+      "tpot_p50_ms": 104.55,
+      "tpot_p95_ms": 108.026,
+      "tpot_bins_p50_ms": [
+        104.388,
+        104.064,
+        104.867,
+        104.159,
+        104.966,
+        105.486
+      ],
+      "s0_ttft_p50_s": 12.768,
+      "sgt0_ttft_p50_s": 3.583,
+      "sgt0_ttft_p95_s": 60.996,
+      "e2e_p50_s": 108.309,
+      "e2e_p95_s": 249.061,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 1500,
+          "credit": 16379905,
+          "credit_per_second": 9099.947222222223,
+          "emitted_tokens": 1280543,
+          "timely": 1487,
+          "timely_rate": 0.41305555555555556
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 50,
+          "credit": 561155,
+          "credit_per_second": 311.7527777777778,
+          "emitted_tokens": 54426,
+          "timely": 50,
+          "timely_rate": 0.1388888888888889
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 292,
+          "credit": 2534823,
+          "credit_per_second": 1408.235,
+          "emitted_tokens": 202755,
+          "timely": 290,
+          "timely_rate": 0.4027777777777778
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 638,
+          "credit": 6763409,
+          "credit_per_second": 3757.4494444444445,
+          "emitted_tokens": 522887,
+          "timely": 632,
+          "timely_rate": 0.4388888888888889
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 180,
+          "credit": 2172392,
+          "credit_per_second": 1206.8844444444444,
+          "emitted_tokens": 159739,
+          "timely": 180,
+          "timely_rate": 0.5
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 340,
+          "credit": 4348126,
+          "credit_per_second": 2415.6255555555554,
+          "emitted_tokens": 340736,
+          "timely": 335,
+          "timely_rate": 0.4652777777777778
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 489,
+          "credit": 4248510,
+          "credit_per_second": 2360.2833333333333,
+          "emitted_tokens": 322700,
+          "timely": 485,
+          "timely_rate": 0.5388888888888889
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 66,
+          "credit": 1926074,
+          "credit_per_second": 1070.0411111111111,
+          "emitted_tokens": 140435,
+          "timely": 65,
+          "timely_rate": 0.07222222222222222
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 411,
+          "credit": 3945236,
+          "credit_per_second": 2191.797777777778,
+          "emitted_tokens": 343952,
+          "timely": 406,
+          "timely_rate": 0.45111111111111113
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 534,
+          "credit": 6260085,
+          "credit_per_second": 3477.825,
+          "emitted_tokens": 473456,
+          "timely": 531,
+          "timely_rate": 0.59
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 148,
+          "credit": 859965,
+          "credit_per_second": 477.7583333333333,
+          "emitted_tokens": 69800,
+          "timely": 147,
+          "timely_rate": 0.4083333333333333
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 147,
+          "credit": 1755419,
+          "credit_per_second": 975.2327777777778,
+          "emitted_tokens": 144855,
+          "timely": 146,
+          "timely_rate": 0.40555555555555556
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 180,
+          "credit": 2172392,
+          "credit_per_second": 1206.8844444444444,
+          "emitted_tokens": 159739,
+          "timely": 180,
+          "timely_rate": 0.5
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 171,
+          "credit": 1226611,
+          "credit_per_second": 681.4505555555555,
+          "emitted_tokens": 89133,
+          "timely": 171,
+          "timely_rate": 0.475
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 194,
+          "credit": 1574175,
+          "credit_per_second": 874.5416666666666,
+          "emitted_tokens": 109422,
+          "timely": 194,
+          "timely_rate": 0.5388888888888889
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 193,
+          "credit": 2592707,
+          "credit_per_second": 1440.3927777777778,
+          "emitted_tokens": 195881,
+          "timely": 189,
+          "timely_rate": 0.525
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 121,
+          "credit": 1308212,
+          "credit_per_second": 726.7844444444445,
+          "emitted_tokens": 113622,
+          "timely": 119,
+          "timely_rate": 0.33055555555555555
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 146,
+          "credit": 1946910,
+          "credit_per_second": 1081.6166666666666,
+          "emitted_tokens": 152810,
+          "timely": 143,
+          "timely_rate": 0.3972222222222222
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 50,
+          "credit": 561155,
+          "credit_per_second": 311.7527777777778,
+          "emitted_tokens": 54426,
+          "timely": 50,
+          "timely_rate": 0.1388888888888889
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 150,
+          "credit": 2382359,
+          "credit_per_second": 1323.5327777777777,
+          "emitted_tokens": 190855,
+          "timely": 148,
+          "timely_rate": 0.4111111111111111
+        }
+      },
+      "ablation": "full",
+      "kv_bw_work_enabled": true,
+      "kv_knee_cap_enabled": true,
+      "fit_kv_bw_crossover": 1952.8125,
+      "stage0_kv_cap_blocks": 7811
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ours_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ours_v0_qwen32b_tp2_r2p4_1800s_j1181",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 9119.69,
+      "timely": 1587,
+      "complete": 1595,
+      "arrived": 4320,
+      "late_completed": 8,
+      "timely_rate_pct": 36.74,
+      "credited_weighted_tok_s": 9119.69,
+      "uncredited_before_dl_tok_s": 528.93,
+      "uncredited_after_dl_tok_s": 38.14,
+      "total_weighted_tok_s": 9686.76,
+      "leakage_pct": 5.85,
+      "http_prompt_tok_s": 4052.3,
+      "http_out_tok_s": 704.3,
+      "server_prompt_tok_s": 3923.0,
+      "server_gen_tok_s": 676.6,
+      "avg_running": 72.4,
+      "avg_kv_pct": 19.43,
+      "tpot_p50_ms": 105.131,
+      "tpot_p95_ms": 117.495,
+      "tpot_bins_p50_ms": [
+        103.912,
+        107.744,
+        104.113,
+        105.562,
+        105.513,
+        105.444
+      ],
+      "s0_ttft_p50_s": 16.585,
+      "sgt0_ttft_p50_s": 3.491,
+      "sgt0_ttft_p95_s": 53.551,
+      "e2e_p50_s": 115.296,
+      "e2e_p95_s": 244.068,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 1595,
+          "credit": 16415451,
+          "credit_per_second": 9119.695,
+          "emitted_tokens": 1267755,
+          "timely": 1587,
+          "timely_rate": 0.36736111111111114
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 47,
+          "credit": 534148,
+          "credit_per_second": 296.74888888888887,
+          "emitted_tokens": 54348,
+          "timely": 45,
+          "timely_rate": 0.10416666666666667
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 282,
+          "credit": 2311779,
+          "credit_per_second": 1284.3216666666667,
+          "emitted_tokens": 181867,
+          "timely": 282,
+          "timely_rate": 0.3263888888888889
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 673,
+          "credit": 6589793,
+          "credit_per_second": 3660.996111111111,
+          "emitted_tokens": 497041,
+          "timely": 672,
+          "timely_rate": 0.3888888888888889
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 223,
+          "credit": 2373493,
+          "credit_per_second": 1318.6072222222222,
+          "emitted_tokens": 173356,
+          "timely": 221,
+          "timely_rate": 0.5115740740740741
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 370,
+          "credit": 4606238,
+          "credit_per_second": 2559.021111111111,
+          "emitted_tokens": 361143,
+          "timely": 367,
+          "timely_rate": 0.42476851851851855
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 539,
+          "credit": 4586738,
+          "credit_per_second": 2548.1877777777777,
+          "emitted_tokens": 336301,
+          "timely": 538,
+          "timely_rate": 0.4981481481481482
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 32,
+          "credit": 939414,
+          "credit_per_second": 521.8966666666666,
+          "emitted_tokens": 67461,
+          "timely": 32,
+          "timely_rate": 0.02962962962962963
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 460,
+          "credit": 4468428,
+          "credit_per_second": 2482.46,
+          "emitted_tokens": 384107,
+          "timely": 457,
+          "timely_rate": 0.42314814814814816
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 564,
+          "credit": 6420871,
+          "credit_per_second": 3567.1505555555555,
+          "emitted_tokens": 479886,
+          "timely": 560,
+          "timely_rate": 0.5185185185185185
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 184,
+          "credit": 1049612,
+          "credit_per_second": 583.1177777777777,
+          "emitted_tokens": 81326,
+          "timely": 184,
+          "timely_rate": 0.42592592592592593
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 147,
+          "credit": 1641385,
+          "credit_per_second": 911.8805555555556,
+          "emitted_tokens": 133529,
+          "timely": 145,
+          "timely_rate": 0.33564814814814814
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 223,
+          "credit": 2373493,
+          "credit_per_second": 1318.6072222222222,
+          "emitted_tokens": 173356,
+          "timely": 221,
+          "timely_rate": 0.5115740740740741
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 189,
+          "credit": 1306682,
+          "credit_per_second": 725.9344444444445,
+          "emitted_tokens": 94207,
+          "timely": 189,
+          "timely_rate": 0.4375
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 233,
+          "credit": 1894024,
+          "credit_per_second": 1052.2355555555555,
+          "emitted_tokens": 129493,
+          "timely": 233,
+          "timely_rate": 0.5393518518518519
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 223,
+          "credit": 2964853,
+          "credit_per_second": 1647.1405555555555,
+          "emitted_tokens": 227614,
+          "timely": 222,
+          "timely_rate": 0.5138888888888888
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 93,
+          "credit": 1005097,
+          "credit_per_second": 558.3872222222222,
+          "emitted_tokens": 87660,
+          "timely": 93,
+          "timely_rate": 0.2152777777777778
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 136,
+          "credit": 1717986,
+          "credit_per_second": 954.4366666666666,
+          "emitted_tokens": 137090,
+          "timely": 135,
+          "timely_rate": 0.3125
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 47,
+          "credit": 534148,
+          "credit_per_second": 296.74888888888887,
+          "emitted_tokens": 54348,
+          "timely": 45,
+          "timely_rate": 0.10416666666666667
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 120,
+          "credit": 1928171,
+          "credit_per_second": 1071.206111111111,
+          "emitted_tokens": 149132,
+          "timely": 120,
+          "timely_rate": 0.2777777777777778
+        }
+      },
+      "ablation": "full",
+      "kv_bw_work_enabled": true,
+      "kv_knee_cap_enabled": true,
+      "fit_kv_bw_crossover": 1952.8125,
+      "stage0_kv_cap_blocks": 7811
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "jitserve",
+      "engine": "JITServe (vLLM V0 0.6.3.post2)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/jitserve_qwen32b_tp2_r1p6_1800s_j1225",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 5247.54,
+      "timely": 735,
+      "complete": 740,
+      "arrived": 2880,
+      "late_completed": 5,
+      "timely_rate_pct": 25.52,
+      "credited_weighted_tok_s": 5247.54,
+      "uncredited_before_dl_tok_s": 1718.62,
+      "uncredited_after_dl_tok_s": 181.87,
+      "total_weighted_tok_s": 7148.04,
+      "leakage_pct": 26.59,
+      "http_prompt_tok_s": 2971.6,
+      "http_out_tok_s": 522.1,
+      "server_prompt_tok_s": 2899.3,
+      "server_gen_tok_s": 501.0,
+      "avg_running": 72.4,
+      "avg_kv_pct": 29.68,
+      "tpot_p50_ms": 141.919,
+      "tpot_p95_ms": 178.606,
+      "tpot_bins_p50_ms": [
+        121.398,
+        141.631,
+        162.379,
+        145.851,
+        142.818,
+        144.893
+      ],
+      "s0_ttft_p50_s": 1.8,
+      "sgt0_ttft_p50_s": 1.357,
+      "sgt0_ttft_p95_s": 28.104,
+      "e2e_p50_s": 113.747,
+      "e2e_p95_s": 246.586,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 740,
+          "credit": 9445580,
+          "credit_per_second": 5247.544444444445,
+          "emitted_tokens": 939707,
+          "timely": 735,
+          "timely_rate": 0.2552083333333333
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 3,
+          "credit": 29288,
+          "credit_per_second": 16.27111111111111,
+          "emitted_tokens": 7046,
+          "timely": 3,
+          "timely_rate": 0.010416666666666666
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 43,
+          "credit": 399359,
+          "credit_per_second": 221.8661111111111,
+          "emitted_tokens": 75103,
+          "timely": 42,
+          "timely_rate": 0.07291666666666667
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 266,
+          "credit": 2711856,
+          "credit_per_second": 1506.5866666666666,
+          "emitted_tokens": 326944,
+          "timely": 264,
+          "timely_rate": 0.22916666666666666
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 135,
+          "credit": 1939258,
+          "credit_per_second": 1077.3655555555556,
+          "emitted_tokens": 165270,
+          "timely": 135,
+          "timely_rate": 0.46875
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 293,
+          "credit": 4365819,
+          "credit_per_second": 2425.455,
+          "emitted_tokens": 365344,
+          "timely": 291,
+          "timely_rate": 0.5052083333333334
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 191,
+          "credit": 1631800,
+          "credit_per_second": 906.5555555555555,
+          "emitted_tokens": 152758,
+          "timely": 191,
+          "timely_rate": 0.2652777777777778
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 113,
+          "credit": 3181795,
+          "credit_per_second": 1767.6638888888888,
+          "emitted_tokens": 348317,
+          "timely": 110,
+          "timely_rate": 0.1527777777777778
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 189,
+          "credit": 1773113,
+          "credit_per_second": 985.0627777777778,
+          "emitted_tokens": 189866,
+          "timely": 189,
+          "timely_rate": 0.2625
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 247,
+          "credit": 2858872,
+          "credit_per_second": 1588.2622222222221,
+          "emitted_tokens": 248766,
+          "timely": 245,
+          "timely_rate": 0.3402777777777778
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 137,
+          "credit": 1004223,
+          "credit_per_second": 557.9016666666666,
+          "emitted_tokens": 99973,
+          "timely": 135,
+          "timely_rate": 0.46875
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 153,
+          "credit": 2185091,
+          "credit_per_second": 1213.9394444444445,
+          "emitted_tokens": 190797,
+          "timely": 152,
+          "timely_rate": 0.5277777777777778
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 135,
+          "credit": 1939258,
+          "credit_per_second": 1077.3655555555556,
+          "emitted_tokens": 165270,
+          "timely": 135,
+          "timely_rate": 0.46875
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 22,
+          "credit": 170272,
+          "credit_per_second": 94.59555555555555,
+          "emitted_tokens": 45159,
+          "timely": 21,
+          "timely_rate": 0.07291666666666667
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 45,
+          "credit": 399976,
+          "credit_per_second": 222.20888888888888,
+          "emitted_tokens": 69161,
+          "timely": 45,
+          "timely_rate": 0.15625
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 140,
+          "credit": 2180728,
+          "credit_per_second": 1211.5155555555555,
+          "emitted_tokens": 174547,
+          "timely": 139,
+          "timely_rate": 0.4826388888888889
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 21,
+          "credit": 229087,
+          "credit_per_second": 127.27055555555556,
+          "emitted_tokens": 29944,
+          "timely": 21,
+          "timely_rate": 0.07291666666666667
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 63,
+          "credit": 946764,
+          "credit_per_second": 525.98,
+          "emitted_tokens": 105713,
+          "timely": 63,
+          "timely_rate": 0.21875
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 3,
+          "credit": 29288,
+          "credit_per_second": 16.27111111111111,
+          "emitted_tokens": 7046,
+          "timely": 3,
+          "timely_rate": 0.010416666666666666
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 21,
+          "credit": 360893,
+          "credit_per_second": 200.4961111111111,
+          "emitted_tokens": 52097,
+          "timely": 21,
+          "timely_rate": 0.07291666666666667
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "jitserve",
+      "engine": "JITServe (vLLM V0 0.6.3.post2)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/jitserve_qwen32b_tp2_r2p0_1800s_j1226",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 5286.02,
+      "timely": 731,
+      "complete": 731,
+      "arrived": 3600,
+      "late_completed": 0,
+      "timely_rate_pct": 20.31,
+      "credited_weighted_tok_s": 5286.02,
+      "uncredited_before_dl_tok_s": 2133.94,
+      "uncredited_after_dl_tok_s": 80.66,
+      "total_weighted_tok_s": 7500.62,
+      "leakage_pct": 29.53,
+      "http_prompt_tok_s": 3073.1,
+      "http_out_tok_s": 553.4,
+      "server_prompt_tok_s": 3000.1,
+      "server_gen_tok_s": 531.3,
+      "avg_running": 74.4,
+      "avg_kv_pct": 30.48,
+      "tpot_p50_ms": 130.594,
+      "tpot_p95_ms": 176.031,
+      "tpot_bins_p50_ms": [
+        115.793,
+        122.245,
+        130.438,
+        142.985,
+        151.652,
+        160.901
+      ],
+      "s0_ttft_p50_s": 1.907,
+      "sgt0_ttft_p50_s": 1.355,
+      "sgt0_ttft_p95_s": 19.442,
+      "e2e_p50_s": 111.87,
+      "e2e_p95_s": 234.272,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 731,
+          "credit": 9514831,
+          "credit_per_second": 5286.017222222222,
+          "emitted_tokens": 996192,
+          "timely": 731,
+          "timely_rate": 0.20305555555555554
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 1,
+          "credit": 9336,
+          "credit_per_second": 5.1866666666666665,
+          "emitted_tokens": 10179,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 23,
+          "credit": 210421,
+          "credit_per_second": 116.90055555555556,
+          "emitted_tokens": 79680,
+          "timely": 23,
+          "timely_rate": 0.03194444444444444
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 250,
+          "credit": 2417090,
+          "credit_per_second": 1342.8277777777778,
+          "emitted_tokens": 323838,
+          "timely": 250,
+          "timely_rate": 0.1736111111111111
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 143,
+          "credit": 2054863,
+          "credit_per_second": 1141.5905555555555,
+          "emitted_tokens": 173496,
+          "timely": 143,
+          "timely_rate": 0.3972222222222222
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 314,
+          "credit": 4823121,
+          "credit_per_second": 2679.5116666666668,
+          "emitted_tokens": 408999,
+          "timely": 314,
+          "timely_rate": 0.4361111111111111
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 172,
+          "credit": 1460342,
+          "credit_per_second": 811.3011111111111,
+          "emitted_tokens": 149004,
+          "timely": 172,
+          "timely_rate": 0.19111111111111112
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 119,
+          "credit": 3432562,
+          "credit_per_second": 1906.9788888888888,
+          "emitted_tokens": 387036,
+          "timely": 119,
+          "timely_rate": 0.1322222222222222
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 188,
+          "credit": 1719520,
+          "credit_per_second": 955.2888888888889,
+          "emitted_tokens": 193075,
+          "timely": 188,
+          "timely_rate": 0.2088888888888889
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 252,
+          "credit": 2902407,
+          "credit_per_second": 1612.4483333333333,
+          "emitted_tokens": 267077,
+          "timely": 252,
+          "timely_rate": 0.28
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 141,
+          "credit": 1076374,
+          "credit_per_second": 597.9855555555556,
+          "emitted_tokens": 112598,
+          "timely": 141,
+          "timely_rate": 0.39166666666666666
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 184,
+          "credit": 2749380,
+          "credit_per_second": 1527.4333333333334,
+          "emitted_tokens": 230535,
+          "timely": 184,
+          "timely_rate": 0.5111111111111111
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 143,
+          "credit": 2054863,
+          "credit_per_second": 1141.5905555555555,
+          "emitted_tokens": 173496,
+          "timely": 143,
+          "timely_rate": 0.3972222222222222
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 11,
+          "credit": 84698,
+          "credit_per_second": 47.05444444444444,
+          "emitted_tokens": 50141,
+          "timely": 11,
+          "timely_rate": 0.030555555555555555
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 40,
+          "credit": 305670,
+          "credit_per_second": 169.81666666666666,
+          "emitted_tokens": 81595,
+          "timely": 40,
+          "timely_rate": 0.1111111111111111
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 130,
+          "credit": 2073741,
+          "credit_per_second": 1152.0783333333334,
+          "emitted_tokens": 178464,
+          "timely": 130,
+          "timely_rate": 0.3611111111111111
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 12,
+          "credit": 125723,
+          "credit_per_second": 69.84611111111111,
+          "emitted_tokens": 29539,
+          "timely": 12,
+          "timely_rate": 0.03333333333333333
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 50,
+          "credit": 723229,
+          "credit_per_second": 401.7938888888889,
+          "emitted_tokens": 89464,
+          "timely": 50,
+          "timely_rate": 0.1388888888888889
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 1,
+          "credit": 9336,
+          "credit_per_second": 5.1866666666666665,
+          "emitted_tokens": 10179,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 19,
+          "credit": 311817,
+          "credit_per_second": 173.23166666666665,
+          "emitted_tokens": 40181,
+          "timely": 19,
+          "timely_rate": 0.05277777777777778
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "jitserve",
+      "engine": "JITServe (vLLM V0 0.6.3.post2)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/jitserve_qwen32b_tp2_r2p4_1800s_j1228",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 6038.42,
+      "timely": 730,
+      "complete": 731,
+      "arrived": 4320,
+      "late_completed": 1,
+      "timely_rate_pct": 16.9,
+      "credited_weighted_tok_s": 6038.42,
+      "uncredited_before_dl_tok_s": 1189.06,
+      "uncredited_after_dl_tok_s": 45.58,
+      "total_weighted_tok_s": 7273.06,
+      "leakage_pct": 16.98,
+      "http_prompt_tok_s": 3230.7,
+      "http_out_tok_s": 505.3,
+      "server_prompt_tok_s": 3160.2,
+      "server_gen_tok_s": 485.9,
+      "avg_running": 65.7,
+      "avg_kv_pct": 31.02,
+      "tpot_p50_ms": 126.184,
+      "tpot_p95_ms": 169.848,
+      "tpot_bins_p50_ms": [
+        114.786,
+        122.142,
+        126.54,
+        137.251,
+        148.894,
+        166.521
+      ],
+      "s0_ttft_p50_s": 2.039,
+      "sgt0_ttft_p50_s": 1.459,
+      "sgt0_ttft_p95_s": 17.712,
+      "e2e_p50_s": 120.491,
+      "e2e_p95_s": 240.609,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 731,
+          "credit": 10869154,
+          "credit_per_second": 6038.418888888889,
+          "emitted_tokens": 909520,
+          "timely": 730,
+          "timely_rate": 0.16898148148148148
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 5,
+          "credit": 33033,
+          "credit_per_second": 18.351666666666667,
+          "emitted_tokens": 13218,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 17,
+          "credit": 164075,
+          "credit_per_second": 91.15277777777777,
+          "emitted_tokens": 32982,
+          "timely": 17,
+          "timely_rate": 0.019675925925925927
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 221,
+          "credit": 2513016,
+          "credit_per_second": 1396.12,
+          "emitted_tokens": 232704,
+          "timely": 221,
+          "timely_rate": 0.12789351851851852
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 142,
+          "credit": 2270092,
+          "credit_per_second": 1261.1622222222222,
+          "emitted_tokens": 170248,
+          "timely": 142,
+          "timely_rate": 0.3287037037037037
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 346,
+          "credit": 5888938,
+          "credit_per_second": 3271.632222222222,
+          "emitted_tokens": 460368,
+          "timely": 346,
+          "timely_rate": 0.40046296296296297
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 167,
+          "credit": 1436496,
+          "credit_per_second": 798.0533333333333,
+          "emitted_tokens": 132284,
+          "timely": 166,
+          "timely_rate": 0.1537037037037037
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 186,
+          "credit": 5425220,
+          "credit_per_second": 3014.011111111111,
+          "emitted_tokens": 419529,
+          "timely": 186,
+          "timely_rate": 0.17222222222222222
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 149,
+          "credit": 1392045,
+          "credit_per_second": 773.3583333333333,
+          "emitted_tokens": 143722,
+          "timely": 149,
+          "timely_rate": 0.13796296296296295
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 229,
+          "credit": 2615393,
+          "credit_per_second": 1452.996111111111,
+          "emitted_tokens": 213985,
+          "timely": 229,
+          "timely_rate": 0.21203703703703702
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 147,
+          "credit": 1345974,
+          "credit_per_second": 747.7633333333333,
+          "emitted_tokens": 113242,
+          "timely": 147,
+          "timely_rate": 0.3402777777777778
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 201,
+          "credit": 3044076,
+          "credit_per_second": 1691.1533333333334,
+          "emitted_tokens": 238846,
+          "timely": 201,
+          "timely_rate": 0.4652777777777778
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 142,
+          "credit": 2270092,
+          "credit_per_second": 1261.1622222222222,
+          "emitted_tokens": 170248,
+          "timely": 142,
+          "timely_rate": 0.3287037037037037
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 15,
+          "credit": 144269,
+          "credit_per_second": 80.14944444444444,
+          "emitted_tokens": 26490,
+          "timely": 15,
+          "timely_rate": 0.034722222222222224
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 55,
+          "credit": 899638,
+          "credit_per_second": 499.7988888888889,
+          "emitted_tokens": 92492,
+          "timely": 55,
+          "timely_rate": 0.12731481481481483
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 145,
+          "credit": 2844862,
+          "credit_per_second": 1580.4788888888888,
+          "emitted_tokens": 221522,
+          "timely": 145,
+          "timely_rate": 0.33564814814814814
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 2,
+          "credit": 19806,
+          "credit_per_second": 11.003333333333334,
+          "emitted_tokens": 6492,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 15,
+          "credit": 209603,
+          "credit_per_second": 116.44611111111111,
+          "emitted_tokens": 19798,
+          "timely": 15,
+          "timely_rate": 0.034722222222222224
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 5,
+          "credit": 33033,
+          "credit_per_second": 18.351666666666667,
+          "emitted_tokens": 13218,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 4,
+          "credit": 57801,
+          "credit_per_second": 32.111666666666665,
+          "emitted_tokens": 7172,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ltr",
+      "engine": "LTR (vLLM V0 0.6.3.post2, SJF+QRF)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ltr_qwen32b_tp2_r1p6_1800s_j1229",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 3377.48,
+      "timely": 512,
+      "complete": 679,
+      "arrived": 2880,
+      "late_completed": 167,
+      "timely_rate_pct": 17.78,
+      "credited_weighted_tok_s": 3377.48,
+      "uncredited_before_dl_tok_s": 3807.28,
+      "uncredited_after_dl_tok_s": 806.28,
+      "total_weighted_tok_s": 7991.04,
+      "leakage_pct": 57.73,
+      "http_prompt_tok_s": 2933.9,
+      "http_out_tok_s": 632.1,
+      "server_prompt_tok_s": 2870.3,
+      "server_gen_tok_s": 606.9,
+      "avg_running": 86.0,
+      "avg_kv_pct": 32.82,
+      "tpot_p50_ms": 136.391,
+      "tpot_p95_ms": 176.682,
+      "tpot_bins_p50_ms": [
+        115.577,
+        128.356,
+        136.062,
+        153.831,
+        152.233,
+        168.19
+      ],
+      "s0_ttft_p50_s": 1.787,
+      "sgt0_ttft_p50_s": 1.301,
+      "sgt0_ttft_p95_s": 19.459,
+      "e2e_p50_s": 104.251,
+      "e2e_p95_s": 262.852,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 679,
+          "credit": 6079470,
+          "credit_per_second": 3377.483333333333,
+          "emitted_tokens": 1137866,
+          "timely": 512,
+          "timely_rate": 0.17777777777777778
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 78,
+          "credit": 506991,
+          "credit_per_second": 281.6616666666667,
+          "emitted_tokens": 179627,
+          "timely": 48,
+          "timely_rate": 0.16666666666666666
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 110,
+          "credit": 643139,
+          "credit_per_second": 357.2994444444444,
+          "emitted_tokens": 174192,
+          "timely": 76,
+          "timely_rate": 0.13194444444444445
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 293,
+          "credit": 2379005,
+          "credit_per_second": 1321.6694444444445,
+          "emitted_tokens": 499681,
+          "timely": 225,
+          "timely_rate": 0.1953125
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 77,
+          "credit": 1034717,
+          "credit_per_second": 574.8427777777778,
+          "emitted_tokens": 90687,
+          "timely": 67,
+          "timely_rate": 0.2326388888888889
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 121,
+          "credit": 1515618,
+          "credit_per_second": 842.01,
+          "emitted_tokens": 193679,
+          "timely": 96,
+          "timely_rate": 0.16666666666666666
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 58,
+          "credit": 335546,
+          "credit_per_second": 186.41444444444446,
+          "emitted_tokens": 126275,
+          "timely": 45,
+          "timely_rate": 0.0625
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 74,
+          "credit": 1349442,
+          "credit_per_second": 749.69,
+          "emitted_tokens": 374259,
+          "timely": 43,
+          "timely_rate": 0.059722222222222225
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 178,
+          "credit": 1172620,
+          "credit_per_second": 651.4555555555555,
+          "emitted_tokens": 218050,
+          "timely": 137,
+          "timely_rate": 0.19027777777777777
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 369,
+          "credit": 3221862,
+          "credit_per_second": 1789.9233333333334,
+          "emitted_tokens": 419282,
+          "timely": 287,
+          "timely_rate": 0.39861111111111114
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 90,
+          "credit": 459817,
+          "credit_per_second": 255.45388888888888,
+          "emitted_tokens": 75911,
+          "timely": 79,
+          "timely_rate": 0.2743055555555556
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 63,
+          "credit": 649721,
+          "credit_per_second": 360.9561111111111,
+          "emitted_tokens": 80964,
+          "timely": 51,
+          "timely_rate": 0.17708333333333334
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 77,
+          "credit": 1034717,
+          "credit_per_second": 574.8427777777778,
+          "emitted_tokens": 90687,
+          "timely": 67,
+          "timely_rate": 0.2326388888888889
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 50,
+          "credit": 230612,
+          "credit_per_second": 128.11777777777777,
+          "emitted_tokens": 54938,
+          "timely": 33,
+          "timely_rate": 0.11458333333333333
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 57,
+          "credit": 391736,
+          "credit_per_second": 217.63111111111112,
+          "emitted_tokens": 64591,
+          "timely": 43,
+          "timely_rate": 0.14930555555555555
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 58,
+          "credit": 865897,
+          "credit_per_second": 481.0538888888889,
+          "emitted_tokens": 112715,
+          "timely": 45,
+          "timely_rate": 0.15625
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 60,
+          "credit": 412527,
+          "credit_per_second": 229.18166666666667,
+          "emitted_tokens": 119254,
+          "timely": 43,
+          "timely_rate": 0.14930555555555555
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 76,
+          "credit": 677302,
+          "credit_per_second": 376.2788888888889,
+          "emitted_tokens": 139882,
+          "timely": 53,
+          "timely_rate": 0.1840277777777778
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 78,
+          "credit": 506991,
+          "credit_per_second": 281.6616666666667,
+          "emitted_tokens": 179627,
+          "timely": 48,
+          "timely_rate": 0.16666666666666666
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 70,
+          "credit": 850150,
+          "credit_per_second": 472.30555555555554,
+          "emitted_tokens": 219297,
+          "timely": 50,
+          "timely_rate": 0.1736111111111111
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ltr",
+      "engine": "LTR (vLLM V0 0.6.3.post2, SJF+QRF)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ltr_qwen32b_tp2_r2p0_1800s_j1230",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 3584.54,
+      "timely": 534,
+      "complete": 702,
+      "arrived": 3600,
+      "late_completed": 168,
+      "timely_rate_pct": 14.83,
+      "credited_weighted_tok_s": 3584.54,
+      "uncredited_before_dl_tok_s": 4536.45,
+      "uncredited_after_dl_tok_s": 718.15,
+      "total_weighted_tok_s": 8839.15,
+      "leakage_pct": 59.45,
+      "http_prompt_tok_s": 3140.4,
+      "http_out_tok_s": 712.3,
+      "server_prompt_tok_s": 3074.7,
+      "server_gen_tok_s": 683.7,
+      "avg_running": 90.3,
+      "avg_kv_pct": 33.31,
+      "tpot_p50_ms": 126.847,
+      "tpot_p95_ms": 159.228,
+      "tpot_bins_p50_ms": [
+        115.916,
+        120.545,
+        127.722,
+        130.508,
+        140.418,
+        153.422
+      ],
+      "s0_ttft_p50_s": 1.735,
+      "sgt0_ttft_p50_s": 1.272,
+      "sgt0_ttft_p95_s": 23.86,
+      "e2e_p50_s": 100.791,
+      "e2e_p95_s": 224.93,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 702,
+          "credit": 6452178,
+          "credit_per_second": 3584.5433333333335,
+          "emitted_tokens": 1282224,
+          "timely": 534,
+          "timely_rate": 0.14833333333333334
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 73,
+          "credit": 476017,
+          "credit_per_second": 264.4538888888889,
+          "emitted_tokens": 207052,
+          "timely": 43,
+          "timely_rate": 0.11944444444444445
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 123,
+          "credit": 734284,
+          "credit_per_second": 407.93555555555554,
+          "emitted_tokens": 200293,
+          "timely": 85,
+          "timely_rate": 0.11805555555555555
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 307,
+          "credit": 2699871,
+          "credit_per_second": 1499.9283333333333,
+          "emitted_tokens": 571445,
+          "timely": 242,
+          "timely_rate": 0.16805555555555557
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 79,
+          "credit": 918259,
+          "credit_per_second": 510.1438888888889,
+          "emitted_tokens": 100392,
+          "timely": 62,
+          "timely_rate": 0.17222222222222222
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 120,
+          "credit": 1623747,
+          "credit_per_second": 902.0816666666667,
+          "emitted_tokens": 203042,
+          "timely": 102,
+          "timely_rate": 0.14166666666666666
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 52,
+          "credit": 278264,
+          "credit_per_second": 154.5911111111111,
+          "emitted_tokens": 135843,
+          "timely": 35,
+          "timely_rate": 0.03888888888888889
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 67,
+          "credit": 1444989,
+          "credit_per_second": 802.7716666666666,
+          "emitted_tokens": 407141,
+          "timely": 47,
+          "timely_rate": 0.052222222222222225
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 166,
+          "credit": 1096542,
+          "credit_per_second": 609.19,
+          "emitted_tokens": 247358,
+          "timely": 127,
+          "timely_rate": 0.1411111111111111
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 417,
+          "credit": 3632383,
+          "credit_per_second": 2017.9905555555556,
+          "emitted_tokens": 491882,
+          "timely": 325,
+          "timely_rate": 0.3611111111111111
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 93,
+          "credit": 536114,
+          "credit_per_second": 297.8411111111111,
+          "emitted_tokens": 87090,
+          "timely": 79,
+          "timely_rate": 0.21944444444444444
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 66,
+          "credit": 705062,
+          "credit_per_second": 391.7011111111111,
+          "emitted_tokens": 85510,
+          "timely": 57,
+          "timely_rate": 0.15833333333333333
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 79,
+          "credit": 918259,
+          "credit_per_second": 510.1438888888889,
+          "emitted_tokens": 100392,
+          "timely": 62,
+          "timely_rate": 0.17222222222222222
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 52,
+          "credit": 249602,
+          "credit_per_second": 138.6677777777778,
+          "emitted_tokens": 54336,
+          "timely": 35,
+          "timely_rate": 0.09722222222222222
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 65,
+          "credit": 597439,
+          "credit_per_second": 331.91055555555556,
+          "emitted_tokens": 75536,
+          "timely": 52,
+          "timely_rate": 0.14444444444444443
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 54,
+          "credit": 918685,
+          "credit_per_second": 510.38055555555553,
+          "emitted_tokens": 117532,
+          "timely": 45,
+          "timely_rate": 0.125
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 71,
+          "credit": 484682,
+          "credit_per_second": 269.2677777777778,
+          "emitted_tokens": 145957,
+          "timely": 50,
+          "timely_rate": 0.1388888888888889
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 78,
+          "credit": 749393,
+          "credit_per_second": 416.32944444444445,
+          "emitted_tokens": 150185,
+          "timely": 64,
+          "timely_rate": 0.17777777777777778
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 73,
+          "credit": 476017,
+          "credit_per_second": 264.4538888888889,
+          "emitted_tokens": 207052,
+          "timely": 43,
+          "timely_rate": 0.11944444444444445
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 71,
+          "credit": 816925,
+          "credit_per_second": 453.84722222222223,
+          "emitted_tokens": 258634,
+          "timely": 47,
+          "timely_rate": 0.13055555555555556
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "ltr",
+      "engine": "LTR (vLLM V0 0.6.3.post2, SJF+QRF)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/ltr_qwen32b_tp2_r2p4_1800s_j1176",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 2715.71,
+      "timely": 382,
+      "complete": 518,
+      "arrived": 4320,
+      "late_completed": 136,
+      "timely_rate_pct": 8.84,
+      "credited_weighted_tok_s": 2715.71,
+      "uncredited_before_dl_tok_s": 3941.73,
+      "uncredited_after_dl_tok_s": 710.56,
+      "total_weighted_tok_s": 7368.01,
+      "leakage_pct": 63.14,
+      "http_prompt_tok_s": 2583.7,
+      "http_out_tok_s": 598.0,
+      "server_prompt_tok_s": 2561.5,
+      "server_gen_tok_s": 578.0,
+      "avg_running": 91.6,
+      "avg_kv_pct": 33.71,
+      "tpot_p50_ms": 141.332,
+      "tpot_p95_ms": 231.626,
+      "tpot_bins_p50_ms": [
+        119.594,
+        130.157,
+        143.975,
+        177.326,
+        197.959,
+        210.278
+      ],
+      "s0_ttft_p50_s": 2.109,
+      "sgt0_ttft_p50_s": 1.376,
+      "sgt0_ttft_p95_s": 16.975,
+      "e2e_p50_s": 126.039,
+      "e2e_p95_s": 274.344,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 518,
+          "credit": 4888279,
+          "credit_per_second": 2715.7105555555554,
+          "emitted_tokens": 1076468,
+          "timely": 382,
+          "timely_rate": 0.08842592592592592
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 58,
+          "credit": 303084,
+          "credit_per_second": 168.38,
+          "emitted_tokens": 173793,
+          "timely": 29,
+          "timely_rate": 0.06712962962962964
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 68,
+          "credit": 397140,
+          "credit_per_second": 220.63333333333333,
+          "emitted_tokens": 149781,
+          "timely": 46,
+          "timely_rate": 0.05324074074074074
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 224,
+          "credit": 2081921,
+          "credit_per_second": 1156.6227777777779,
+          "emitted_tokens": 468889,
+          "timely": 183,
+          "timely_rate": 0.10590277777777778
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 84,
+          "credit": 1027026,
+          "credit_per_second": 570.57,
+          "emitted_tokens": 113383,
+          "timely": 61,
+          "timely_rate": 0.1412037037037037
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 84,
+          "credit": 1079108,
+          "credit_per_second": 599.5044444444444,
+          "emitted_tokens": 170622,
+          "timely": 63,
+          "timely_rate": 0.07291666666666667
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 20,
+          "credit": 167757,
+          "credit_per_second": 93.19833333333334,
+          "emitted_tokens": 90265,
+          "timely": 18,
+          "timely_rate": 0.016666666666666666
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 58,
+          "credit": 1099152,
+          "credit_per_second": 610.64,
+          "emitted_tokens": 337766,
+          "timely": 35,
+          "timely_rate": 0.032407407407407406
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 68,
+          "credit": 477302,
+          "credit_per_second": 265.16777777777776,
+          "emitted_tokens": 157423,
+          "timely": 56,
+          "timely_rate": 0.05185185185185185
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 372,
+          "credit": 3144068,
+          "credit_per_second": 1746.7044444444443,
+          "emitted_tokens": 491014,
+          "timely": 273,
+          "timely_rate": 0.25277777777777777
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 65,
+          "credit": 402163,
+          "credit_per_second": 223.42388888888888,
+          "emitted_tokens": 73407,
+          "timely": 56,
+          "timely_rate": 0.12962962962962962
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 42,
+          "credit": 496513,
+          "credit_per_second": 275.84055555555557,
+          "emitted_tokens": 63962,
+          "timely": 37,
+          "timely_rate": 0.08564814814814815
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 84,
+          "credit": 1027026,
+          "credit_per_second": 570.57,
+          "emitted_tokens": 113383,
+          "timely": 61,
+          "timely_rate": 0.1412037037037037
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 33,
+          "credit": 200738,
+          "credit_per_second": 111.52111111111111,
+          "emitted_tokens": 35332,
+          "timely": 26,
+          "timely_rate": 0.06018518518518518
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 47,
+          "credit": 395481,
+          "credit_per_second": 219.71166666666667,
+          "emitted_tokens": 52328,
+          "timely": 44,
+          "timely_rate": 0.10185185185185185
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 42,
+          "credit": 582595,
+          "credit_per_second": 323.6638888888889,
+          "emitted_tokens": 106660,
+          "timely": 26,
+          "timely_rate": 0.06018518518518518
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 35,
+          "credit": 196402,
+          "credit_per_second": 109.11222222222223,
+          "emitted_tokens": 114449,
+          "timely": 20,
+          "timely_rate": 0.046296296296296294
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 59,
+          "credit": 523335,
+          "credit_per_second": 290.7416666666667,
+          "emitted_tokens": 129722,
+          "timely": 42,
+          "timely_rate": 0.09722222222222222
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 58,
+          "credit": 303084,
+          "credit_per_second": 168.38,
+          "emitted_tokens": 173793,
+          "timely": 29,
+          "timely_rate": 0.06712962962962964
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 53,
+          "credit": 760942,
+          "credit_per_second": 422.74555555555554,
+          "emitted_tokens": 213432,
+          "timely": 41,
+          "timely_rate": 0.09490740740740741
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "fcfs_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/native_v0_qwen32b_tp2_r1p6_1800s_j1182",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 533.17,
+      "timely": 87,
+      "complete": 570,
+      "arrived": 2880,
+      "late_completed": 483,
+      "timely_rate_pct": 3.02,
+      "credited_weighted_tok_s": 533.17,
+      "uncredited_before_dl_tok_s": 2185.58,
+      "uncredited_after_dl_tok_s": 7609.14,
+      "total_weighted_tok_s": 10327.89,
+      "leakage_pct": 94.84,
+      "http_prompt_tok_s": 3890.6,
+      "http_out_tok_s": 804.7,
+      "server_prompt_tok_s": 3807.6,
+      "server_gen_tok_s": 774.0,
+      "avg_running": 83.5,
+      "avg_kv_pct": 35.02,
+      "tpot_p50_ms": 107.031,
+      "tpot_p95_ms": 109.515,
+      "tpot_bins_p50_ms": [
+        105.782,
+        106.992,
+        106.851,
+        107.557,
+        107.491,
+        107.422
+      ],
+      "s0_ttft_p50_s": 284.126,
+      "sgt0_ttft_p50_s": 275.731,
+      "sgt0_ttft_p95_s": 578.377,
+      "e2e_p50_s": 607.08,
+      "e2e_p95_s": 1302.208,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 570,
+          "credit": 959706,
+          "credit_per_second": 533.17,
+          "emitted_tokens": 1448391,
+          "timely": 87,
+          "timely_rate": 0.030208333333333334
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 121,
+          "credit": 114679,
+          "credit_per_second": 63.71055555555556,
+          "emitted_tokens": 210549,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 153,
+          "credit": 137686,
+          "credit_per_second": 76.49222222222222,
+          "emitted_tokens": 269769,
+          "timely": 16,
+          "timely_rate": 0.027777777777777776
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 200,
+          "credit": 371490,
+          "credit_per_second": 206.38333333333333,
+          "emitted_tokens": 619352,
+          "timely": 36,
+          "timely_rate": 0.03125
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 47,
+          "credit": 161159,
+          "credit_per_second": 89.53277777777778,
+          "emitted_tokens": 118339,
+          "timely": 12,
+          "timely_rate": 0.041666666666666664
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 49,
+          "credit": 174692,
+          "credit_per_second": 97.05111111111111,
+          "emitted_tokens": 230382,
+          "timely": 14,
+          "timely_rate": 0.024305555555555556
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 155,
+          "credit": 225880,
+          "credit_per_second": 125.4888888888889,
+          "emitted_tokens": 259266,
+          "timely": 28,
+          "timely_rate": 0.03888888888888889
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 138,
+          "credit": 284995,
+          "credit_per_second": 158.33055555555555,
+          "emitted_tokens": 619225,
+          "timely": 10,
+          "timely_rate": 0.013888888888888888
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 137,
+          "credit": 247457,
+          "credit_per_second": 137.47611111111112,
+          "emitted_tokens": 279961,
+          "timely": 29,
+          "timely_rate": 0.04027777777777778
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 140,
+          "credit": 201374,
+          "credit_per_second": 111.87444444444445,
+          "emitted_tokens": 289939,
+          "timely": 20,
+          "timely_rate": 0.027777777777777776
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 52,
+          "credit": 77237,
+          "credit_per_second": 42.909444444444446,
+          "emitted_tokens": 96638,
+          "timely": 15,
+          "timely_rate": 0.052083333333333336
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 26,
+          "credit": 87657,
+          "credit_per_second": 48.69833333333333,
+          "emitted_tokens": 113606,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 47,
+          "credit": 161159,
+          "credit_per_second": 89.53277777777778,
+          "emitted_tokens": 118339,
+          "timely": 12,
+          "timely_rate": 0.041666666666666664
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 76,
+          "credit": 64335,
+          "credit_per_second": 35.74166666666667,
+          "emitted_tokens": 107815,
+          "timely": 8,
+          "timely_rate": 0.027777777777777776
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 50,
+          "credit": 42194,
+          "credit_per_second": 23.441111111111113,
+          "emitted_tokens": 114576,
+          "timely": 6,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 23,
+          "credit": 87035,
+          "credit_per_second": 48.352777777777774,
+          "emitted_tokens": 116776,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 77,
+          "credit": 73351,
+          "credit_per_second": 40.75055555555556,
+          "emitted_tokens": 161954,
+          "timely": 8,
+          "timely_rate": 0.027777777777777776
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 47,
+          "credit": 89616,
+          "credit_per_second": 49.78666666666667,
+          "emitted_tokens": 164806,
+          "timely": 5,
+          "timely_rate": 0.017361111111111112
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 121,
+          "credit": 114679,
+          "credit_per_second": 63.71055555555556,
+          "emitted_tokens": 210549,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 51,
+          "credit": 162443,
+          "credit_per_second": 90.2461111111111,
+          "emitted_tokens": 243332,
+          "timely": 10,
+          "timely_rate": 0.034722222222222224
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "fcfs_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/native_v0_qwen32b_tp2_r2p0_1800s_j1189",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 295.59,
+      "timely": 55,
+      "complete": 513,
+      "arrived": 3600,
+      "late_completed": 458,
+      "timely_rate_pct": 1.53,
+      "credited_weighted_tok_s": 295.59,
+      "uncredited_before_dl_tok_s": 2085.79,
+      "uncredited_after_dl_tok_s": 8115.51,
+      "total_weighted_tok_s": 10496.89,
+      "leakage_pct": 97.18,
+      "http_prompt_tok_s": 3858.3,
+      "http_out_tok_s": 829.8,
+      "server_prompt_tok_s": 3770.9,
+      "server_gen_tok_s": 797.3,
+      "avg_running": 86.5,
+      "avg_kv_pct": 35.57,
+      "tpot_p50_ms": 107.384,
+      "tpot_p95_ms": 110.112,
+      "tpot_bins_p50_ms": [
+        106.296,
+        107.682,
+        107.744,
+        107.217,
+        107.767,
+        107.265
+      ],
+      "s0_ttft_p50_s": 330.115,
+      "sgt0_ttft_p50_s": 342.872,
+      "sgt0_ttft_p95_s": 677.418,
+      "e2e_p50_s": 730.646,
+      "e2e_p95_s": 1471.317,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 513,
+          "credit": 532059,
+          "credit_per_second": 295.5883333333333,
+          "emitted_tokens": 1493673,
+          "timely": 55,
+          "timely_rate": 0.015277777777777777
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 107,
+          "credit": 97883,
+          "credit_per_second": 54.379444444444445,
+          "emitted_tokens": 215783,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 148,
+          "credit": 144261,
+          "credit_per_second": 80.145,
+          "emitted_tokens": 284391,
+          "timely": 14,
+          "timely_rate": 0.019444444444444445
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 198,
+          "credit": 238689,
+          "credit_per_second": 132.605,
+          "emitted_tokens": 651809,
+          "timely": 28,
+          "timely_rate": 0.019444444444444445
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 32,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 119331,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 28,
+          "credit": 44891,
+          "credit_per_second": 24.939444444444444,
+          "emitted_tokens": 222359,
+          "timely": 5,
+          "timely_rate": 0.006944444444444444
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 130,
+          "credit": 140368,
+          "credit_per_second": 77.98222222222222,
+          "emitted_tokens": 248548,
+          "timely": 18,
+          "timely_rate": 0.02
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 119,
+          "credit": 106200,
+          "credit_per_second": 59.0,
+          "emitted_tokens": 641205,
+          "timely": 5,
+          "timely_rate": 0.005555555555555556
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 131,
+          "credit": 92636,
+          "credit_per_second": 51.464444444444446,
+          "emitted_tokens": 304214,
+          "timely": 11,
+          "timely_rate": 0.012222222222222223
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 133,
+          "credit": 192855,
+          "credit_per_second": 107.14166666666667,
+          "emitted_tokens": 299706,
+          "timely": 21,
+          "timely_rate": 0.023333333333333334
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 42,
+          "credit": 49767,
+          "credit_per_second": 27.648333333333333,
+          "emitted_tokens": 83842,
+          "timely": 9,
+          "timely_rate": 0.025
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 16,
+          "credit": 27492,
+          "credit_per_second": 15.273333333333333,
+          "emitted_tokens": 110816,
+          "timely": 3,
+          "timely_rate": 0.008333333333333333
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 32,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 119331,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 75,
+          "credit": 73367,
+          "credit_per_second": 40.75944444444445,
+          "emitted_tokens": 102613,
+          "timely": 9,
+          "timely_rate": 0.025
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 56,
+          "credit": 50082,
+          "credit_per_second": 27.823333333333334,
+          "emitted_tokens": 131219,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 12,
+          "credit": 17399,
+          "credit_per_second": 9.66611111111111,
+          "emitted_tokens": 111543,
+          "timely": 2,
+          "timely_rate": 0.005555555555555556
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 73,
+          "credit": 70894,
+          "credit_per_second": 39.385555555555555,
+          "emitted_tokens": 181778,
+          "timely": 5,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 41,
+          "credit": 88761,
+          "credit_per_second": 49.31166666666667,
+          "emitted_tokens": 179461,
+          "timely": 8,
+          "timely_rate": 0.022222222222222223
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 107,
+          "credit": 97883,
+          "credit_per_second": 54.379444444444445,
+          "emitted_tokens": 215783,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 59,
+          "credit": 50079,
+          "credit_per_second": 27.821666666666665,
+          "emitted_tokens": 257287,
+          "timely": 4,
+          "timely_rate": 0.011111111111111112
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "fcfs_v0_mp",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/native_v0_qwen32b_tp2_r2p4_1800s_j1191",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 117.75,
+      "timely": 28,
+      "complete": 354,
+      "arrived": 4320,
+      "late_completed": 326,
+      "timely_rate_pct": 0.65,
+      "credited_weighted_tok_s": 117.75,
+      "uncredited_before_dl_tok_s": 1614.17,
+      "uncredited_after_dl_tok_s": 8120.99,
+      "total_weighted_tok_s": 9852.91,
+      "leakage_pct": 98.8,
+      "http_prompt_tok_s": 3437.3,
+      "http_out_tok_s": 802.0,
+      "server_prompt_tok_s": 3360.8,
+      "server_gen_tok_s": 769.8,
+      "avg_running": 92.1,
+      "avg_kv_pct": 36.62,
+      "tpot_p50_ms": 116.781,
+      "tpot_p95_ms": 145.962,
+      "tpot_bins_p50_ms": [
+        122.5,
+        112.218,
+        119.036,
+        118.919,
+        119.683,
+        111.355
+      ],
+      "s0_ttft_p50_s": 431.962,
+      "sgt0_ttft_p50_s": 439.553,
+      "sgt0_ttft_p95_s": 810.962,
+      "e2e_p50_s": 799.561,
+      "e2e_p95_s": 1548.519,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 354,
+          "credit": 211956,
+          "credit_per_second": 117.75333333333333,
+          "emitted_tokens": 1443523,
+          "timely": 28,
+          "timely_rate": 0.006481481481481481
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 106,
+          "credit": 42369,
+          "credit_per_second": 23.538333333333334,
+          "emitted_tokens": 239066,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 93,
+          "credit": 47258,
+          "credit_per_second": 26.254444444444445,
+          "emitted_tokens": 304464,
+          "timely": 7,
+          "timely_rate": 0.008101851851851851
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 118,
+          "credit": 94247,
+          "credit_per_second": 52.35944444444444,
+          "emitted_tokens": 598314,
+          "timely": 13,
+          "timely_rate": 0.007523148148148148
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 24,
+          "credit": 9223,
+          "credit_per_second": 5.123888888888889,
+          "emitted_tokens": 110215,
+          "timely": 1,
+          "timely_rate": 0.0023148148148148147
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 13,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 191464,
+          "timely": 2,
+          "timely_rate": 0.0023148148148148147
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 109,
+          "credit": 81163,
+          "credit_per_second": 45.090555555555554,
+          "emitted_tokens": 273090,
+          "timely": 11,
+          "timely_rate": 0.010185185185185186
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 89,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 597828,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 82,
+          "credit": 71216,
+          "credit_per_second": 39.56444444444445,
+          "emitted_tokens": 279839,
+          "timely": 9,
+          "timely_rate": 0.008333333333333333
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 74,
+          "credit": 59577,
+          "credit_per_second": 33.098333333333336,
+          "emitted_tokens": 292766,
+          "timely": 8,
+          "timely_rate": 0.007407407407407408
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 22,
+          "credit": 19892,
+          "credit_per_second": 11.051111111111112,
+          "emitted_tokens": 89717,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 5,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 87575,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 24,
+          "credit": 9223,
+          "credit_per_second": 5.123888888888889,
+          "emitted_tokens": 110215,
+          "timely": 1,
+          "timely_rate": 0.0023148148148148147
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 55,
+          "credit": 37584,
+          "credit_per_second": 20.88,
+          "emitted_tokens": 126444,
+          "timely": 6,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 41,
+          "credit": 21701,
+          "credit_per_second": 12.056111111111111,
+          "emitted_tokens": 99493,
+          "timely": 3,
+          "timely_rate": 0.006944444444444444
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 8,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 103889,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 38,
+          "credit": 9674,
+          "credit_per_second": 5.374444444444444,
+          "emitted_tokens": 178020,
+          "timely": 1,
+          "timely_rate": 0.0023148148148148147
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 32,
+          "credit": 35029,
+          "credit_per_second": 19.460555555555555,
+          "emitted_tokens": 193175,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 106,
+          "credit": 42369,
+          "credit_per_second": 23.538333333333334,
+          "emitted_tokens": 239066,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 23,
+          "credit": 17625,
+          "credit_per_second": 9.791666666666666,
+          "emitted_tokens": 215929,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "sarathi",
+      "engine": "Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/sarathi_qwen32b_tp2_r1p6_1800s_j1196",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 361.24,
+      "timely": 66,
+      "complete": 354,
+      "arrived": 2880,
+      "late_completed": 288,
+      "timely_rate_pct": 2.29,
+      "credited_weighted_tok_s": 361.24,
+      "uncredited_before_dl_tok_s": 1648.66,
+      "uncredited_after_dl_tok_s": 5538.62,
+      "total_weighted_tok_s": 7548.52,
+      "leakage_pct": 95.21,
+      "http_prompt_tok_s": 2682.8,
+      "http_out_tok_s": 608.2,
+      "server_prompt_tok_s": 2640.6,
+      "server_gen_tok_s": 585.1,
+      "avg_running": 90.0,
+      "avg_kv_pct": 35.99,
+      "tpot_p50_ms": 143.089,
+      "tpot_p95_ms": 225.702,
+      "tpot_bins_p50_ms": [
+        112.633,
+        129.746,
+        146.995,
+        181.765,
+        155.106,
+        175.102
+      ],
+      "s0_ttft_p50_s": 381.259,
+      "sgt0_ttft_p50_s": 276.424,
+      "sgt0_ttft_p95_s": 773.292,
+      "e2e_p50_s": 508.614,
+      "e2e_p95_s": 1442.411,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 354,
+          "credit": 650236,
+          "credit_per_second": 361.2422222222222,
+          "emitted_tokens": 1094792,
+          "timely": 66,
+          "timely_rate": 0.022916666666666665
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 78,
+          "credit": 114679,
+          "credit_per_second": 63.71055555555556,
+          "emitted_tokens": 171976,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 96,
+          "credit": 99917,
+          "credit_per_second": 55.50944444444445,
+          "emitted_tokens": 195915,
+          "timely": 13,
+          "timely_rate": 0.022569444444444444
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 118,
+          "credit": 216929,
+          "credit_per_second": 120.51611111111112,
+          "emitted_tokens": 468095,
+          "timely": 25,
+          "timely_rate": 0.021701388888888888
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 30,
+          "credit": 118047,
+          "credit_per_second": 65.58166666666666,
+          "emitted_tokens": 89403,
+          "timely": 10,
+          "timely_rate": 0.034722222222222224
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 32,
+          "credit": 100664,
+          "credit_per_second": 55.92444444444445,
+          "emitted_tokens": 169403,
+          "timely": 9,
+          "timely_rate": 0.015625
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 97,
+          "credit": 153617,
+          "credit_per_second": 85.34277777777778,
+          "emitted_tokens": 195981,
+          "timely": 20,
+          "timely_rate": 0.027777777777777776
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 86,
+          "credit": 122190,
+          "credit_per_second": 67.88333333333334,
+          "emitted_tokens": 460161,
+          "timely": 5,
+          "timely_rate": 0.006944444444444444
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 81,
+          "credit": 225133,
+          "credit_per_second": 125.07388888888889,
+          "emitted_tokens": 218085,
+          "timely": 26,
+          "timely_rate": 0.03611111111111111
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 90,
+          "credit": 149296,
+          "credit_per_second": 82.94222222222223,
+          "emitted_tokens": 220565,
+          "timely": 15,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 30,
+          "credit": 57528,
+          "credit_per_second": 31.96,
+          "emitted_tokens": 67951,
+          "timely": 11,
+          "timely_rate": 0.03819444444444445
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 19,
+          "credit": 67276,
+          "credit_per_second": 37.37555555555556,
+          "emitted_tokens": 84542,
+          "timely": 5,
+          "timely_rate": 0.017361111111111112
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 30,
+          "credit": 118047,
+          "credit_per_second": 65.58166666666666,
+          "emitted_tokens": 89403,
+          "timely": 10,
+          "timely_rate": 0.034722222222222224
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 48,
+          "credit": 36652,
+          "credit_per_second": 20.362222222222222,
+          "emitted_tokens": 77176,
+          "timely": 6,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 31,
+          "credit": 33291,
+          "credit_per_second": 18.495,
+          "emitted_tokens": 83903,
+          "timely": 4,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 13,
+          "credit": 33388,
+          "credit_per_second": 18.54888888888889,
+          "emitted_tokens": 84861,
+          "timely": 4,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 48,
+          "credit": 63265,
+          "credit_per_second": 35.147222222222226,
+          "emitted_tokens": 118739,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 27,
+          "credit": 36771,
+          "credit_per_second": 20.428333333333335,
+          "emitted_tokens": 127688,
+          "timely": 3,
+          "timely_rate": 0.010416666666666666
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 78,
+          "credit": 114679,
+          "credit_per_second": 63.71055555555556,
+          "emitted_tokens": 171976,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 30,
+          "credit": 89339,
+          "credit_per_second": 49.632777777777775,
+          "emitted_tokens": 188553,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "sarathi",
+      "engine": "Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/sarathi_qwen32b_tp2_r2p0_1800s_j1217",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 198.4,
+      "timely": 39,
+      "complete": 309,
+      "arrived": 3600,
+      "late_completed": 270,
+      "timely_rate_pct": 1.08,
+      "credited_weighted_tok_s": 198.4,
+      "uncredited_before_dl_tok_s": 1658.83,
+      "uncredited_after_dl_tok_s": 5945.11,
+      "total_weighted_tok_s": 7802.34,
+      "leakage_pct": 97.46,
+      "http_prompt_tok_s": 2744.0,
+      "http_out_tok_s": 632.3,
+      "server_prompt_tok_s": 2705.1,
+      "server_gen_tok_s": 608.2,
+      "avg_running": 90.6,
+      "avg_kv_pct": 36.45,
+      "tpot_p50_ms": 140.928,
+      "tpot_p95_ms": 204.28,
+      "tpot_bins_p50_ms": [
+        125.977,
+        138.397,
+        139.845,
+        148.199,
+        163.616,
+        179.153
+      ],
+      "s0_ttft_p50_s": 356.044,
+      "sgt0_ttft_p50_s": 360.496,
+      "sgt0_ttft_p95_s": 847.97,
+      "e2e_p50_s": 634.853,
+      "e2e_p95_s": 1470.874,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 309,
+          "credit": 357115,
+          "credit_per_second": 198.3972222222222,
+          "emitted_tokens": 1138115,
+          "timely": 39,
+          "timely_rate": 0.010833333333333334
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 79,
+          "credit": 85724,
+          "credit_per_second": 47.62444444444444,
+          "emitted_tokens": 169649,
+          "timely": 6,
+          "timely_rate": 0.016666666666666666
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 91,
+          "credit": 88474,
+          "credit_per_second": 49.15222222222222,
+          "emitted_tokens": 219594,
+          "timely": 9,
+          "timely_rate": 0.0125
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 110,
+          "credit": 152426,
+          "credit_per_second": 84.68111111111111,
+          "emitted_tokens": 499413,
+          "timely": 20,
+          "timely_rate": 0.013888888888888888
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 17,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 88226,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 12,
+          "credit": 24156,
+          "credit_per_second": 13.42,
+          "emitted_tokens": 161233,
+          "timely": 3,
+          "timely_rate": 0.004166666666666667
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 82,
+          "credit": 89033,
+          "credit_per_second": 49.46277777777778,
+          "emitted_tokens": 193415,
+          "timely": 12,
+          "timely_rate": 0.013333333333333334
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 70,
+          "credit": 83744,
+          "credit_per_second": 46.52444444444444,
+          "emitted_tokens": 488659,
+          "timely": 4,
+          "timely_rate": 0.0044444444444444444
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 78,
+          "credit": 62775,
+          "credit_per_second": 34.875,
+          "emitted_tokens": 227852,
+          "timely": 8,
+          "timely_rate": 0.008888888888888889
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 79,
+          "credit": 121563,
+          "credit_per_second": 67.535,
+          "emitted_tokens": 228189,
+          "timely": 15,
+          "timely_rate": 0.016666666666666666
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 26,
+          "credit": 49767,
+          "credit_per_second": 27.648333333333333,
+          "emitted_tokens": 62729,
+          "timely": 9,
+          "timely_rate": 0.025
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 7,
+          "credit": 17747,
+          "credit_per_second": 9.859444444444444,
+          "emitted_tokens": 82228,
+          "timely": 2,
+          "timely_rate": 0.005555555555555556
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 17,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 88226,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 46,
+          "credit": 41289,
+          "credit_per_second": 22.938333333333333,
+          "emitted_tokens": 80126,
+          "timely": 6,
+          "timely_rate": 0.016666666666666666
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 29,
+          "credit": 30893,
+          "credit_per_second": 17.162777777777777,
+          "emitted_tokens": 96564,
+          "timely": 5,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 5,
+          "credit": 6409,
+          "credit_per_second": 3.5605555555555557,
+          "emitted_tokens": 79005,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 45,
+          "credit": 47185,
+          "credit_per_second": 26.21388888888889,
+          "emitted_tokens": 139468,
+          "timely": 3,
+          "timely_rate": 0.008333333333333333
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 22,
+          "credit": 49068,
+          "credit_per_second": 27.26,
+          "emitted_tokens": 136188,
+          "timely": 4,
+          "timely_rate": 0.011111111111111112
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 79,
+          "credit": 85724,
+          "credit_per_second": 47.62444444444444,
+          "emitted_tokens": 169649,
+          "timely": 6,
+          "timely_rate": 0.016666666666666666
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 33,
+          "credit": 22698,
+          "credit_per_second": 12.61,
+          "emitted_tokens": 203932,
+          "timely": 2,
+          "timely_rate": 0.005555555555555556
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "sarathi",
+      "engine": "Sarathi-Serve (vLLM V0 0.6.3.post2, mbt=512)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/sarathi_qwen32b_tp2_r2p4_1800s_j1219",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 130.02,
+      "timely": 31,
+      "complete": 258,
+      "arrived": 4320,
+      "late_completed": 227,
+      "timely_rate_pct": 0.72,
+      "credited_weighted_tok_s": 130.02,
+      "uncredited_before_dl_tok_s": 1525.75,
+      "uncredited_after_dl_tok_s": 5747.95,
+      "total_weighted_tok_s": 7403.73,
+      "leakage_pct": 98.24,
+      "http_prompt_tok_s": 2505.2,
+      "http_out_tok_s": 612.3,
+      "server_prompt_tok_s": 2491.8,
+      "server_gen_tok_s": 590.5,
+      "avg_running": 94.4,
+      "avg_kv_pct": 37.01,
+      "tpot_p50_ms": 144.305,
+      "tpot_p95_ms": 238.839,
+      "tpot_bins_p50_ms": [
+        121.919,
+        133.872,
+        150.017,
+        175.369,
+        192.517,
+        226.89
+      ],
+      "s0_ttft_p50_s": 392.266,
+      "sgt0_ttft_p50_s": 337.505,
+      "sgt0_ttft_p95_s": 960.708,
+      "e2e_p50_s": 589.009,
+      "e2e_p95_s": 1438.715,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 258,
+          "credit": 234041,
+          "credit_per_second": 130.02277777777778,
+          "emitted_tokens": 1102179,
+          "timely": 31,
+          "timely_rate": 0.007175925925925926
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 82,
+          "credit": 42369,
+          "credit_per_second": 23.538333333333334,
+          "emitted_tokens": 183032,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 69,
+          "credit": 53855,
+          "credit_per_second": 29.919444444444444,
+          "emitted_tokens": 230336,
+          "timely": 8,
+          "timely_rate": 0.009259259259259259
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 82,
+          "credit": 104151,
+          "credit_per_second": 57.861666666666665,
+          "emitted_tokens": 458429,
+          "timely": 14,
+          "timely_rate": 0.008101851851851851
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 17,
+          "credit": 14807,
+          "credit_per_second": 8.226111111111111,
+          "emitted_tokens": 87165,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 8,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 143217,
+          "timely": 2,
+          "timely_rate": 0.0023148148148148147
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 85,
+          "credit": 96651,
+          "credit_per_second": 53.695,
+          "emitted_tokens": 214747,
+          "timely": 13,
+          "timely_rate": 0.012037037037037037
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 60,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 452191,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 56,
+          "credit": 71216,
+          "credit_per_second": 39.56444444444445,
+          "emitted_tokens": 214153,
+          "timely": 9,
+          "timely_rate": 0.008333333333333333
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 57,
+          "credit": 66174,
+          "credit_per_second": 36.763333333333335,
+          "emitted_tokens": 221088,
+          "timely": 9,
+          "timely_rate": 0.008333333333333333
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 16,
+          "credit": 25793,
+          "credit_per_second": 14.329444444444444,
+          "emitted_tokens": 66210,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 1,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 65122,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 17,
+          "credit": 14807,
+          "credit_per_second": 8.226111111111111,
+          "emitted_tokens": 87165,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 45,
+          "credit": 44181,
+          "credit_per_second": 24.545,
+          "emitted_tokens": 97435,
+          "timely": 7,
+          "timely_rate": 0.016203703703703703
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 28,
+          "credit": 31355,
+          "credit_per_second": 17.419444444444444,
+          "emitted_tokens": 80378,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 7,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 78095,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 24,
+          "credit": 9674,
+          "credit_per_second": 5.374444444444444,
+          "emitted_tokens": 132901,
+          "timely": 1,
+          "timely_rate": 0.0023148148148148147
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 21,
+          "credit": 35029,
+          "credit_per_second": 19.460555555555555,
+          "emitted_tokens": 145910,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 82,
+          "credit": 42369,
+          "credit_per_second": 23.538333333333334,
+          "emitted_tokens": 183032,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 17,
+          "credit": 11974,
+          "credit_per_second": 6.652222222222222,
+          "emitted_tokens": 165931,
+          "timely": 1,
+          "timely_rate": 0.0023148148148148147
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "autellix",
+      "engine": "Autellix (vLLM V0 0.6.3.post2, LAS)",
+      "rate_wf_s": 1.6,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/autellix_qwen32b_tp2_r1p6_1800s_j1220",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 325.51,
+      "timely": 60,
+      "complete": 318,
+      "arrived": 2880,
+      "late_completed": 258,
+      "timely_rate_pct": 2.08,
+      "credited_weighted_tok_s": 325.51,
+      "uncredited_before_dl_tok_s": 1568.49,
+      "uncredited_after_dl_tok_s": 5200.56,
+      "total_weighted_tok_s": 7094.56,
+      "leakage_pct": 95.41,
+      "http_prompt_tok_s": 2505.5,
+      "http_out_tok_s": 573.6,
+      "server_prompt_tok_s": 2465.7,
+      "server_gen_tok_s": 550.8,
+      "avg_running": 90.9,
+      "avg_kv_pct": 36.26,
+      "tpot_p50_ms": 167.116,
+      "tpot_p95_ms": 210.011,
+      "tpot_bins_p50_ms": [
+        118.187,
+        148.184,
+        166.339,
+        192.19,
+        179.283,
+        186.454
+      ],
+      "s0_ttft_p50_s": 347.868,
+      "sgt0_ttft_p50_s": 282.938,
+      "sgt0_ttft_p95_s": 814.157,
+      "e2e_p50_s": 498.935,
+      "e2e_p95_s": 1384.549,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 2880,
+          "complete": 318,
+          "credit": 585918,
+          "credit_per_second": 325.51,
+          "emitted_tokens": 1032540,
+          "timely": 60,
+          "timely_rate": 0.020833333333333332
+        },
+        "depth:2": {
+          "arrived": 288,
+          "complete": 75,
+          "credit": 86890,
+          "credit_per_second": 48.272222222222226,
+          "emitted_tokens": 163092,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        },
+        "depth:3": {
+          "arrived": 576,
+          "complete": 87,
+          "credit": 71877,
+          "credit_per_second": 39.931666666666665,
+          "emitted_tokens": 186135,
+          "timely": 10,
+          "timely_rate": 0.017361111111111112
+        },
+        "depth:4": {
+          "arrived": 1152,
+          "complete": 102,
+          "credit": 216929,
+          "credit_per_second": 120.51611111111112,
+          "emitted_tokens": 440230,
+          "timely": 25,
+          "timely_rate": 0.021701388888888888
+        },
+        "depth:5": {
+          "arrived": 288,
+          "complete": 27,
+          "credit": 109558,
+          "credit_per_second": 60.86555555555555,
+          "emitted_tokens": 85214,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "depth:6": {
+          "arrived": 576,
+          "complete": 27,
+          "credit": 100664,
+          "credit_per_second": 55.92444444444445,
+          "emitted_tokens": 157869,
+          "timely": 9,
+          "timely_rate": 0.015625
+        },
+        "domain:bbh": {
+          "arrived": 720,
+          "complete": 87,
+          "credit": 138457,
+          "credit_per_second": 76.92055555555555,
+          "emitted_tokens": 185597,
+          "timely": 18,
+          "timely_rate": 0.025
+        },
+        "domain:deepresearch": {
+          "arrived": 720,
+          "complete": 75,
+          "credit": 101072,
+          "credit_per_second": 56.15111111111111,
+          "emitted_tokens": 437183,
+          "timely": 4,
+          "timely_rate": 0.005555555555555556
+        },
+        "domain:mathematics": {
+          "arrived": 720,
+          "complete": 72,
+          "credit": 197093,
+          "credit_per_second": 109.4961111111111,
+          "emitted_tokens": 203567,
+          "timely": 23,
+          "timely_rate": 0.03194444444444444
+        },
+        "domain:pubmedqa": {
+          "arrived": 720,
+          "complete": 84,
+          "credit": 149296,
+          "credit_per_second": 82.94222222222223,
+          "emitted_tokens": 206193,
+          "timely": 15,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:1,1,1,1": {
+          "arrived": 288,
+          "complete": 27,
+          "credit": 57528,
+          "credit_per_second": 31.96,
+          "emitted_tokens": 65443,
+          "timely": 11,
+          "timely_rate": 0.03819444444444445
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 288,
+          "complete": 15,
+          "credit": 67276,
+          "credit_per_second": 37.37555555555556,
+          "emitted_tokens": 78504,
+          "timely": 5,
+          "timely_rate": 0.017361111111111112
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 288,
+          "complete": 27,
+          "credit": 109558,
+          "credit_per_second": 60.86555555555555,
+          "emitted_tokens": 85214,
+          "timely": 9,
+          "timely_rate": 0.03125
+        },
+        "topology:1,3,1": {
+          "arrived": 288,
+          "complete": 44,
+          "credit": 36652,
+          "credit_per_second": 20.362222222222222,
+          "emitted_tokens": 74161,
+          "timely": 6,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:1,3,1,1": {
+          "arrived": 288,
+          "complete": 27,
+          "credit": 33291,
+          "credit_per_second": 18.495,
+          "emitted_tokens": 76361,
+          "timely": 4,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 288,
+          "complete": 12,
+          "credit": 33388,
+          "credit_per_second": 18.54888888888889,
+          "emitted_tokens": 79365,
+          "timely": 4,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:2,2,1": {
+          "arrived": 288,
+          "complete": 43,
+          "credit": 35225,
+          "credit_per_second": 19.569444444444443,
+          "emitted_tokens": 111974,
+          "timely": 4,
+          "timely_rate": 0.013888888888888888
+        },
+        "topology:2,2,1,1": {
+          "arrived": 288,
+          "complete": 22,
+          "credit": 36771,
+          "credit_per_second": 20.428333333333335,
+          "emitted_tokens": 119434,
+          "timely": 3,
+          "timely_rate": 0.010416666666666666
+        },
+        "topology:3,1": {
+          "arrived": 288,
+          "complete": 75,
+          "credit": 86890,
+          "credit_per_second": 48.272222222222226,
+          "emitted_tokens": 163092,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        },
+        "topology:3,2,1,1": {
+          "arrived": 288,
+          "complete": 26,
+          "credit": 89339,
+          "credit_per_second": 49.632777777777775,
+          "emitted_tokens": 178992,
+          "timely": 7,
+          "timely_rate": 0.024305555555555556
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "autellix",
+      "engine": "Autellix (vLLM V0 0.6.3.post2, LAS)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/autellix_qwen32b_tp2_r2p0_1800s_j1221",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 265.4,
+      "timely": 50,
+      "complete": 304,
+      "arrived": 3600,
+      "late_completed": 254,
+      "timely_rate_pct": 1.39,
+      "credited_weighted_tok_s": 265.4,
+      "uncredited_before_dl_tok_s": 1712.17,
+      "uncredited_after_dl_tok_s": 5419.21,
+      "total_weighted_tok_s": 7396.79,
+      "leakage_pct": 96.41,
+      "http_prompt_tok_s": 2621.2,
+      "http_out_tok_s": 597.0,
+      "server_prompt_tok_s": 2590.5,
+      "server_gen_tok_s": 575.7,
+      "avg_running": 89.7,
+      "avg_kv_pct": 36.29,
+      "tpot_p50_ms": 138.956,
+      "tpot_p95_ms": 237.635,
+      "tpot_bins_p50_ms": [
+        119.116,
+        130.846,
+        140.12,
+        162.27,
+        201.556,
+        219.588
+      ],
+      "s0_ttft_p50_s": 316.891,
+      "sgt0_ttft_p50_s": 314.555,
+      "sgt0_ttft_p95_s": 864.498,
+      "e2e_p50_s": 567.936,
+      "e2e_p95_s": 1374.25,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 304,
+          "credit": 477728,
+          "credit_per_second": 265.40444444444444,
+          "emitted_tokens": 1074516,
+          "timely": 50,
+          "timely_rate": 0.013888888888888888
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 73,
+          "credit": 97883,
+          "credit_per_second": 54.379444444444445,
+          "emitted_tokens": 158271,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 88,
+          "credit": 124320,
+          "credit_per_second": 69.06666666666666,
+          "emitted_tokens": 206033,
+          "timely": 12,
+          "timely_rate": 0.016666666666666666
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 112,
+          "credit": 204299,
+          "credit_per_second": 113.49944444444445,
+          "emitted_tokens": 473893,
+          "timely": 25,
+          "timely_rate": 0.017361111111111112
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 18,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 84043,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 13,
+          "credit": 44891,
+          "credit_per_second": 24.939444444444444,
+          "emitted_tokens": 152276,
+          "timely": 5,
+          "timely_rate": 0.006944444444444444
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 80,
+          "credit": 123736,
+          "credit_per_second": 68.74222222222222,
+          "emitted_tokens": 182792,
+          "timely": 16,
+          "timely_rate": 0.017777777777777778
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 67,
+          "credit": 106200,
+          "credit_per_second": 59.0,
+          "emitted_tokens": 461464,
+          "timely": 5,
+          "timely_rate": 0.005555555555555556
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 78,
+          "credit": 83439,
+          "credit_per_second": 46.355,
+          "emitted_tokens": 215242,
+          "timely": 10,
+          "timely_rate": 0.011111111111111112
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 79,
+          "credit": 164353,
+          "credit_per_second": 91.30722222222222,
+          "emitted_tokens": 215018,
+          "timely": 19,
+          "timely_rate": 0.021111111111111112
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 26,
+          "credit": 49767,
+          "credit_per_second": 27.648333333333333,
+          "emitted_tokens": 57833,
+          "timely": 9,
+          "timely_rate": 0.025
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 7,
+          "credit": 27492,
+          "credit_per_second": 15.273333333333333,
+          "emitted_tokens": 79261,
+          "timely": 3,
+          "timely_rate": 0.008333333333333333
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 18,
+          "credit": 6335,
+          "credit_per_second": 3.5194444444444444,
+          "emitted_tokens": 84043,
+          "timely": 1,
+          "timely_rate": 0.002777777777777778
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 44,
+          "credit": 67461,
+          "credit_per_second": 37.47833333333333,
+          "emitted_tokens": 74824,
+          "timely": 8,
+          "timely_rate": 0.022222222222222223
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 30,
+          "credit": 50082,
+          "credit_per_second": 27.823333333333334,
+          "emitted_tokens": 92129,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 6,
+          "credit": 17399,
+          "credit_per_second": 9.66611111111111,
+          "emitted_tokens": 73015,
+          "timely": 2,
+          "timely_rate": 0.005555555555555556
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 44,
+          "credit": 56859,
+          "credit_per_second": 31.588333333333335,
+          "emitted_tokens": 131209,
+          "timely": 4,
+          "timely_rate": 0.011111111111111112
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 22,
+          "credit": 68838,
+          "credit_per_second": 38.24333333333333,
+          "emitted_tokens": 129103,
+          "timely": 6,
+          "timely_rate": 0.016666666666666666
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 73,
+          "credit": 97883,
+          "credit_per_second": 54.379444444444445,
+          "emitted_tokens": 158271,
+          "timely": 7,
+          "timely_rate": 0.019444444444444445
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 34,
+          "credit": 35612,
+          "credit_per_second": 19.784444444444443,
+          "emitted_tokens": 194828,
+          "timely": 3,
+          "timely_rate": 0.008333333333333333
+        }
+      }
+    },
+    {
+      "model": "Qwen2.5-32B-Instruct",
+      "tp": 2,
+      "system": "autellix",
+      "engine": "Autellix (vLLM V0 0.6.3.post2, LAS)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_qwen32b_tp2_v0_20261215/formal/autellix_qwen32b_tp2_r2p4_1800s_j1223",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 314400,
+      "credit_per_s": 152.48,
+      "timely": 36,
+      "complete": 255,
+      "arrived": 4320,
+      "late_completed": 219,
+      "timely_rate_pct": 0.83,
+      "credited_weighted_tok_s": 152.48,
+      "uncredited_before_dl_tok_s": 1531.38,
+      "uncredited_after_dl_tok_s": 5629.04,
+      "total_weighted_tok_s": 7312.9,
+      "leakage_pct": 97.91,
+      "http_prompt_tok_s": 2481.9,
+      "http_out_tok_s": 603.9,
+      "server_prompt_tok_s": 2453.9,
+      "server_gen_tok_s": 581.8,
+      "avg_running": 94.9,
+      "avg_kv_pct": 37.12,
+      "tpot_p50_ms": 148.341,
+      "tpot_p95_ms": 257.049,
+      "tpot_bins_p50_ms": [
+        118.809,
+        134.131,
+        154.108,
+        174.858,
+        208.13,
+        244.586
+      ],
+      "s0_ttft_p50_s": 389.633,
+      "sgt0_ttft_p50_s": 331.717,
+      "sgt0_ttft_p95_s": 944.323,
+      "e2e_p50_s": 551.983,
+      "e2e_p95_s": 1449.003,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 255,
+          "credit": 274458,
+          "credit_per_second": 152.47666666666666,
+          "emitted_tokens": 1086971,
+          "timely": 36,
+          "timely_rate": 0.008333333333333333
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 80,
+          "credit": 58376,
+          "credit_per_second": 32.431111111111115,
+          "emitted_tokens": 179461,
+          "timely": 7,
+          "timely_rate": 0.016203703703703703
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 65,
+          "credit": 66812,
+          "credit_per_second": 37.117777777777775,
+          "emitted_tokens": 227157,
+          "timely": 9,
+          "timely_rate": 0.010416666666666666
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 83,
+          "credit": 115604,
+          "credit_per_second": 64.22444444444444,
+          "emitted_tokens": 451819,
+          "timely": 16,
+          "timely_rate": 0.009259259259259259
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 18,
+          "credit": 14807,
+          "credit_per_second": 8.226111111111111,
+          "emitted_tokens": 86240,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 9,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 142294,
+          "timely": 2,
+          "timely_rate": 0.0023148148148148147
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 85,
+          "credit": 127732,
+          "credit_per_second": 70.96222222222222,
+          "emitted_tokens": 212089,
+          "timely": 17,
+          "timely_rate": 0.01574074074074074
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 63,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 445145,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 51,
+          "credit": 71216,
+          "credit_per_second": 39.56444444444445,
+          "emitted_tokens": 211025,
+          "timely": 9,
+          "timely_rate": 0.008333333333333333
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 56,
+          "credit": 75510,
+          "credit_per_second": 41.95,
+          "emitted_tokens": 218712,
+          "timely": 10,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 16,
+          "credit": 25793,
+          "credit_per_second": 14.329444444444444,
+          "emitted_tokens": 64374,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 2,
+          "credit": 0,
+          "credit_per_second": 0.0,
+          "emitted_tokens": 64325,
+          "timely": 0,
+          "timely_rate": 0.0
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 18,
+          "credit": 14807,
+          "credit_per_second": 8.226111111111111,
+          "emitted_tokens": 86240,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 41,
+          "credit": 44181,
+          "credit_per_second": 24.545,
+          "emitted_tokens": 95990,
+          "timely": 7,
+          "timely_rate": 0.016203703703703703
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 28,
+          "credit": 37157,
+          "credit_per_second": 20.642777777777777,
+          "emitted_tokens": 79476,
+          "timely": 5,
+          "timely_rate": 0.011574074074074073
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 7,
+          "credit": 18859,
+          "credit_per_second": 10.477222222222222,
+          "emitted_tokens": 77969,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 24,
+          "credit": 22631,
+          "credit_per_second": 12.572777777777778,
+          "emitted_tokens": 131167,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 22,
+          "credit": 35029,
+          "credit_per_second": 19.460555555555555,
+          "emitted_tokens": 142610,
+          "timely": 4,
+          "timely_rate": 0.009259259259259259
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 80,
+          "credit": 58376,
+          "credit_per_second": 32.431111111111115,
+          "emitted_tokens": 179461,
+          "timely": 7,
+          "timely_rate": 0.016203703703703703
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 17,
+          "credit": 17625,
+          "credit_per_second": 9.791666666666666,
+          "emitted_tokens": 165359,
+          "timely": 2,
+          "timely_rate": 0.004629629629629629
+        }
+      }
+    },
+    {
       "model": "Llama-3.1-70B-Instruct",
       "tp": 4,
       "system": "ours_v0_mp",
@@ -22420,6 +26485,1388 @@
       "arrived": 3600,
       "timely_rate_pct": 64.11,
       "http_out_tok_s": 1233.8
+    }
+  ],
+  "ours_v0_mp_ablations_llama8b": [
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_a",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_a_v0_llama8b_r2p0_1800s_j1166",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 16823.02,
+      "timely": 1930,
+      "complete": 1936,
+      "arrived": 3600,
+      "late_completed": 6,
+      "timely_rate_pct": 53.61,
+      "credited_weighted_tok_s": 16823.02,
+      "uncredited_before_dl_tok_s": 766.75,
+      "uncredited_after_dl_tok_s": 40.19,
+      "total_weighted_tok_s": 17629.97,
+      "leakage_pct": 4.58,
+      "http_prompt_tok_s": 7849.8,
+      "http_out_tok_s": 1222.5,
+      "server_prompt_tok_s": 7890.1,
+      "server_gen_tok_s": 1222.4,
+      "avg_running": 68.6,
+      "avg_kv_pct": 23.44,
+      "tpot_p50_ms": 54.586,
+      "tpot_p95_ms": 67.406,
+      "tpot_bins_p50_ms": [
+        52.81,
+        54.427,
+        55.425,
+        55.039,
+        55.235,
+        54.953
+      ],
+      "s0_ttft_p50_s": 16.016,
+      "sgt0_ttft_p50_s": 2.896,
+      "sgt0_ttft_p95_s": 48.988,
+      "e2e_p50_s": 96.004,
+      "e2e_p95_s": 211.742,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 1936,
+          "credit": 30281437,
+          "credit_per_second": 16823.020555555555,
+          "emitted_tokens": 2200544,
+          "timely": 1930,
+          "timely_rate": 0.5361111111111111
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 43,
+          "credit": 759317,
+          "credit_per_second": 421.84277777777777,
+          "emitted_tokens": 61359,
+          "timely": 43,
+          "timely_rate": 0.11944444444444445
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 338,
+          "credit": 4475668,
+          "credit_per_second": 2486.4822222222224,
+          "emitted_tokens": 331199,
+          "timely": 336,
+          "timely_rate": 0.4666666666666667
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 853,
+          "credit": 13454538,
+          "credit_per_second": 7474.743333333333,
+          "emitted_tokens": 964757,
+          "timely": 851,
+          "timely_rate": 0.5909722222222222
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 243,
+          "credit": 3794752,
+          "credit_per_second": 2108.1955555555555,
+          "emitted_tokens": 272465,
+          "timely": 243,
+          "timely_rate": 0.675
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 459,
+          "credit": 7797162,
+          "credit_per_second": 4331.756666666667,
+          "emitted_tokens": 570764,
+          "timely": 457,
+          "timely_rate": 0.6347222222222222
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 471,
+          "credit": 3960720,
+          "credit_per_second": 2200.4,
+          "emitted_tokens": 309764,
+          "timely": 468,
+          "timely_rate": 0.52
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 600,
+          "credit": 16826494,
+          "credit_per_second": 9348.052222222223,
+          "emitted_tokens": 1138171,
+          "timely": 600,
+          "timely_rate": 0.6666666666666666
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 272,
+          "credit": 2627334,
+          "credit_per_second": 1459.63,
+          "emitted_tokens": 231175,
+          "timely": 271,
+          "timely_rate": 0.3011111111111111
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 593,
+          "credit": 6866889,
+          "credit_per_second": 3814.9383333333335,
+          "emitted_tokens": 521434,
+          "timely": 591,
+          "timely_rate": 0.6566666666666666
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 165,
+          "credit": 1691677,
+          "credit_per_second": 939.8205555555555,
+          "emitted_tokens": 129756,
+          "timely": 165,
+          "timely_rate": 0.4583333333333333
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 202,
+          "credit": 3409906,
+          "credit_per_second": 1894.3922222222222,
+          "emitted_tokens": 251025,
+          "timely": 202,
+          "timely_rate": 0.5611111111111111
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 243,
+          "credit": 3794752,
+          "credit_per_second": 2108.1955555555555,
+          "emitted_tokens": 272465,
+          "timely": 243,
+          "timely_rate": 0.675
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 200,
+          "credit": 2176327,
+          "credit_per_second": 1209.0705555555555,
+          "emitted_tokens": 165609,
+          "timely": 198,
+          "timely_rate": 0.55
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 270,
+          "credit": 3376775,
+          "credit_per_second": 1875.986111111111,
+          "emitted_tokens": 229692,
+          "timely": 269,
+          "timely_rate": 0.7472222222222222
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 257,
+          "credit": 4387256,
+          "credit_per_second": 2437.3644444444444,
+          "emitted_tokens": 319739,
+          "timely": 255,
+          "timely_rate": 0.7083333333333334
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 138,
+          "credit": 2299341,
+          "credit_per_second": 1277.4116666666666,
+          "emitted_tokens": 165590,
+          "timely": 138,
+          "timely_rate": 0.38333333333333336
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 195,
+          "credit": 3597481,
+          "credit_per_second": 1998.6005555555555,
+          "emitted_tokens": 256315,
+          "timely": 194,
+          "timely_rate": 0.5388888888888889
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 43,
+          "credit": 759317,
+          "credit_per_second": 421.84277777777777,
+          "emitted_tokens": 61359,
+          "timely": 43,
+          "timely_rate": 0.11944444444444445
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 223,
+          "credit": 4788605,
+          "credit_per_second": 2660.336111111111,
+          "emitted_tokens": 348994,
+          "timely": 223,
+          "timely_rate": 0.6194444444444445
+        }
+      },
+      "ablation": "plus_a",
+      "kv_bw_work_enabled": false,
+      "kv_knee_cap_enabled": false,
+      "fit_kv_bw_crossover": null,
+      "stage0_kv_cap_blocks": null
+    },
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_a",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_a_v0_llama8b_r2p4_1800s_j1167",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 16178.4,
+      "timely": 1769,
+      "complete": 1772,
+      "arrived": 4320,
+      "late_completed": 3,
+      "timely_rate_pct": 40.95,
+      "credited_weighted_tok_s": 16178.4,
+      "uncredited_before_dl_tok_s": 919.48,
+      "uncredited_after_dl_tok_s": 57.43,
+      "total_weighted_tok_s": 17155.31,
+      "leakage_pct": 5.69,
+      "http_prompt_tok_s": 7746.4,
+      "http_out_tok_s": 1176.1,
+      "server_prompt_tok_s": 7826.0,
+      "server_gen_tok_s": 1177.7,
+      "avg_running": 67.0,
+      "avg_kv_pct": 24.21,
+      "tpot_p50_ms": 55.879,
+      "tpot_p95_ms": 60.597,
+      "tpot_bins_p50_ms": [
+        53.442,
+        55.777,
+        55.997,
+        56.95,
+        56.874,
+        56.572
+      ],
+      "s0_ttft_p50_s": 21.554,
+      "sgt0_ttft_p50_s": 3.14,
+      "sgt0_ttft_p95_s": 56.086,
+      "e2e_p50_s": 109.349,
+      "e2e_p95_s": 265.857,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 1772,
+          "credit": 29121118,
+          "credit_per_second": 16178.398888888889,
+          "emitted_tokens": 2117013,
+          "timely": 1769,
+          "timely_rate": 0.40949074074074077
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 47,
+          "credit": 786685,
+          "credit_per_second": 437.0472222222222,
+          "emitted_tokens": 68115,
+          "timely": 47,
+          "timely_rate": 0.1087962962962963
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 274,
+          "credit": 3704815,
+          "credit_per_second": 2058.2305555555554,
+          "emitted_tokens": 275878,
+          "timely": 274,
+          "timely_rate": 0.31712962962962965
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 784,
+          "credit": 13024720,
+          "credit_per_second": 7235.955555555555,
+          "emitted_tokens": 936264,
+          "timely": 784,
+          "timely_rate": 0.4537037037037037
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 232,
+          "credit": 3765807,
+          "credit_per_second": 2092.115,
+          "emitted_tokens": 268747,
+          "timely": 232,
+          "timely_rate": 0.5370370370370371
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 435,
+          "credit": 7839091,
+          "credit_per_second": 4355.050555555556,
+          "emitted_tokens": 568009,
+          "timely": 432,
+          "timely_rate": 0.5
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 429,
+          "credit": 3559487,
+          "credit_per_second": 1977.4927777777777,
+          "emitted_tokens": 275686,
+          "timely": 426,
+          "timely_rate": 0.39444444444444443
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 608,
+          "credit": 17396405,
+          "credit_per_second": 9664.669444444444,
+          "emitted_tokens": 1189344,
+          "timely": 608,
+          "timely_rate": 0.562962962962963
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 164,
+          "credit": 1646561,
+          "credit_per_second": 914.7561111111111,
+          "emitted_tokens": 150748,
+          "timely": 164,
+          "timely_rate": 0.15185185185185185
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 571,
+          "credit": 6518665,
+          "credit_per_second": 3621.4805555555554,
+          "emitted_tokens": 501235,
+          "timely": 571,
+          "timely_rate": 0.5287037037037037
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 138,
+          "credit": 1461100,
+          "credit_per_second": 811.7222222222222,
+          "emitted_tokens": 114233,
+          "timely": 138,
+          "timely_rate": 0.3194444444444444
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 174,
+          "credit": 3136119,
+          "credit_per_second": 1742.2883333333334,
+          "emitted_tokens": 238752,
+          "timely": 173,
+          "timely_rate": 0.40046296296296297
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 232,
+          "credit": 3765807,
+          "credit_per_second": 2092.115,
+          "emitted_tokens": 268747,
+          "timely": 232,
+          "timely_rate": 0.5370370370370371
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 181,
+          "credit": 2022866,
+          "credit_per_second": 1123.8144444444445,
+          "emitted_tokens": 151411,
+          "timely": 181,
+          "timely_rate": 0.41898148148148145
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 289,
+          "credit": 3658198,
+          "credit_per_second": 2032.3322222222223,
+          "emitted_tokens": 248966,
+          "timely": 289,
+          "timely_rate": 0.6689814814814815
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 261,
+          "credit": 4702972,
+          "credit_per_second": 2612.762222222222,
+          "emitted_tokens": 329257,
+          "timely": 259,
+          "timely_rate": 0.5995370370370371
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 93,
+          "credit": 1681949,
+          "credit_per_second": 934.4161111111111,
+          "emitted_tokens": 124467,
+          "timely": 93,
+          "timely_rate": 0.2152777777777778
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 167,
+          "credit": 3393792,
+          "credit_per_second": 1885.44,
+          "emitted_tokens": 245752,
+          "timely": 167,
+          "timely_rate": 0.38657407407407407
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 47,
+          "credit": 786685,
+          "credit_per_second": 437.0472222222222,
+          "emitted_tokens": 68115,
+          "timely": 47,
+          "timely_rate": 0.1087962962962963
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 190,
+          "credit": 4511630,
+          "credit_per_second": 2506.461111111111,
+          "emitted_tokens": 327313,
+          "timely": 190,
+          "timely_rate": 0.4398148148148148
+        }
+      },
+      "ablation": "plus_a",
+      "kv_bw_work_enabled": false,
+      "kv_knee_cap_enabled": false,
+      "fit_kv_bw_crossover": null,
+      "stage0_kv_cap_blocks": null
+    },
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_ab",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_ab_v0_llama8b_r2p0_1800s_j1169",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 17658.03,
+      "timely": 2639,
+      "complete": 2651,
+      "arrived": 3600,
+      "late_completed": 12,
+      "timely_rate_pct": 73.31,
+      "credited_weighted_tok_s": 17658.03,
+      "uncredited_before_dl_tok_s": 820.94,
+      "uncredited_after_dl_tok_s": 70.09,
+      "total_weighted_tok_s": 18549.06,
+      "leakage_pct": 4.8,
+      "http_prompt_tok_s": 7462.5,
+      "http_out_tok_s": 1385.8,
+      "server_prompt_tok_s": 7521.5,
+      "server_gen_tok_s": 1387.0,
+      "avg_running": 80.5,
+      "avg_kv_pct": 18.94,
+      "tpot_p50_ms": 55.734,
+      "tpot_p95_ms": 67.412,
+      "tpot_bins_p50_ms": [
+        52.902,
+        53.342,
+        56.603,
+        59.656,
+        62.391,
+        55.66
+      ],
+      "s0_ttft_p50_s": 7.334,
+      "sgt0_ttft_p50_s": 1.831,
+      "sgt0_ttft_p95_s": 26.722,
+      "e2e_p50_s": 58.357,
+      "e2e_p95_s": 160.896,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 2651,
+          "credit": 31784461,
+          "credit_per_second": 17658.033888888887,
+          "emitted_tokens": 2494468,
+          "timely": 2639,
+          "timely_rate": 0.7330555555555556
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 192,
+          "credit": 2033155,
+          "credit_per_second": 1129.5305555555556,
+          "emitted_tokens": 205326,
+          "timely": 191,
+          "timely_rate": 0.5305555555555556
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 516,
+          "credit": 4908386,
+          "credit_per_second": 2726.8811111111113,
+          "emitted_tokens": 398795,
+          "timely": 512,
+          "timely_rate": 0.7111111111111111
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 1043,
+          "credit": 11819879,
+          "credit_per_second": 6566.599444444444,
+          "emitted_tokens": 918485,
+          "timely": 1040,
+          "timely_rate": 0.7222222222222222
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 297,
+          "credit": 4126878,
+          "credit_per_second": 2292.71,
+          "emitted_tokens": 301307,
+          "timely": 297,
+          "timely_rate": 0.825
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 603,
+          "credit": 8896163,
+          "credit_per_second": 4942.312777777778,
+          "emitted_tokens": 670555,
+          "timely": 599,
+          "timely_rate": 0.8319444444444445
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 792,
+          "credit": 6688956,
+          "credit_per_second": 3716.0866666666666,
+          "emitted_tokens": 542731,
+          "timely": 784,
+          "timely_rate": 0.8711111111111111
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 324,
+          "credit": 9033172,
+          "credit_per_second": 5018.428888888889,
+          "emitted_tokens": 640432,
+          "timely": 324,
+          "timely_rate": 0.36
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 760,
+          "credit": 7200637,
+          "credit_per_second": 4000.353888888889,
+          "emitted_tokens": 636664,
+          "timely": 757,
+          "timely_rate": 0.8411111111111111
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 775,
+          "credit": 8861696,
+          "credit_per_second": 4923.164444444445,
+          "emitted_tokens": 674641,
+          "timely": 774,
+          "timely_rate": 0.86
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 262,
+          "credit": 1703285,
+          "credit_per_second": 946.2694444444444,
+          "emitted_tokens": 134038,
+          "timely": 261,
+          "timely_rate": 0.725
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 299,
+          "credit": 4178339,
+          "credit_per_second": 2321.2994444444444,
+          "emitted_tokens": 324136,
+          "timely": 298,
+          "timely_rate": 0.8277777777777777
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 297,
+          "credit": 4126878,
+          "credit_per_second": 2292.71,
+          "emitted_tokens": 301307,
+          "timely": 297,
+          "timely_rate": 0.825
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 264,
+          "credit": 2068805,
+          "credit_per_second": 1149.3361111111112,
+          "emitted_tokens": 155279,
+          "timely": 263,
+          "timely_rate": 0.7305555555555555
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 271,
+          "credit": 2426604,
+          "credit_per_second": 1348.1133333333332,
+          "emitted_tokens": 173518,
+          "timely": 271,
+          "timely_rate": 0.7527777777777778
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 304,
+          "credit": 4717824,
+          "credit_per_second": 2621.0133333333333,
+          "emitted_tokens": 346419,
+          "timely": 301,
+          "timely_rate": 0.8361111111111111
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 252,
+          "credit": 2839581,
+          "credit_per_second": 1577.545,
+          "emitted_tokens": 243516,
+          "timely": 249,
+          "timely_rate": 0.6916666666666667
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 262,
+          "credit": 3573021,
+          "credit_per_second": 1985.0116666666668,
+          "emitted_tokens": 286718,
+          "timely": 261,
+          "timely_rate": 0.725
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 192,
+          "credit": 2033155,
+          "credit_per_second": 1129.5305555555556,
+          "emitted_tokens": 205326,
+          "timely": 191,
+          "timely_rate": 0.5305555555555556
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 248,
+          "credit": 4116969,
+          "credit_per_second": 2287.205,
+          "emitted_tokens": 324211,
+          "timely": 247,
+          "timely_rate": 0.6861111111111111
+        }
+      },
+      "ablation": "plus_ab",
+      "kv_bw_work_enabled": true,
+      "kv_knee_cap_enabled": false,
+      "fit_kv_bw_crossover": 957.25,
+      "stage0_kv_cap_blocks": null
+    },
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_ab",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_ab_v0_llama8b_r2p4_1800s_j1170",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 19774.47,
+      "timely": 3133,
+      "complete": 3144,
+      "arrived": 4320,
+      "late_completed": 11,
+      "timely_rate_pct": 72.52,
+      "credited_weighted_tok_s": 19774.47,
+      "uncredited_before_dl_tok_s": 676.38,
+      "uncredited_after_dl_tok_s": 64.74,
+      "total_weighted_tok_s": 20515.59,
+      "leakage_pct": 3.61,
+      "http_prompt_tok_s": 8118.0,
+      "http_out_tok_s": 1549.7,
+      "server_prompt_tok_s": 8162.6,
+      "server_gen_tok_s": 1551.3,
+      "avg_running": 81.7,
+      "avg_kv_pct": 17.37,
+      "tpot_p50_ms": 52.138,
+      "tpot_p95_ms": 55.322,
+      "tpot_bins_p50_ms": [
+        51.801,
+        52.155,
+        52.19,
+        52.324,
+        52.094,
+        52.278
+      ],
+      "s0_ttft_p50_s": 6.127,
+      "sgt0_ttft_p50_s": 1.924,
+      "sgt0_ttft_p95_s": 24.426,
+      "e2e_p50_s": 52.887,
+      "e2e_p95_s": 142.334,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 3144,
+          "credit": 35594040,
+          "credit_per_second": 19774.466666666667,
+          "emitted_tokens": 2789469,
+          "timely": 3133,
+          "timely_rate": 0.7252314814814815
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 240,
+          "credit": 2503495,
+          "credit_per_second": 1390.8305555555555,
+          "emitted_tokens": 248248,
+          "timely": 239,
+          "timely_rate": 0.5532407407407407
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 593,
+          "credit": 5182962,
+          "credit_per_second": 2879.423333333333,
+          "emitted_tokens": 427688,
+          "timely": 590,
+          "timely_rate": 0.6828703703703703
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 1214,
+          "credit": 12703920,
+          "credit_per_second": 7057.733333333334,
+          "emitted_tokens": 989494,
+          "timely": 1210,
+          "timely_rate": 0.7002314814814815
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 345,
+          "credit": 4225683,
+          "credit_per_second": 2347.6016666666665,
+          "emitted_tokens": 305299,
+          "timely": 345,
+          "timely_rate": 0.7986111111111112
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 752,
+          "credit": 10977980,
+          "credit_per_second": 6098.877777777778,
+          "emitted_tokens": 818740,
+          "timely": 749,
+          "timely_rate": 0.8668981481481481
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 991,
+          "credit": 8468501,
+          "credit_per_second": 4704.722777777778,
+          "emitted_tokens": 673344,
+          "timely": 987,
+          "timely_rate": 0.9138888888888889
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 261,
+          "credit": 7426187,
+          "credit_per_second": 4125.6594444444445,
+          "emitted_tokens": 513801,
+          "timely": 261,
+          "timely_rate": 0.24166666666666667
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 932,
+          "credit": 8820669,
+          "credit_per_second": 4900.371666666667,
+          "emitted_tokens": 775757,
+          "timely": 929,
+          "timely_rate": 0.8601851851851852
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 960,
+          "credit": 10878683,
+          "credit_per_second": 6043.712777777778,
+          "emitted_tokens": 826567,
+          "timely": 956,
+          "timely_rate": 0.8851851851851852
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 315,
+          "credit": 1869934,
+          "credit_per_second": 1038.8522222222223,
+          "emitted_tokens": 147379,
+          "timely": 314,
+          "timely_rate": 0.7268518518518519
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 370,
+          "credit": 4999423,
+          "credit_per_second": 2777.4572222222223,
+          "emitted_tokens": 389450,
+          "timely": 369,
+          "timely_rate": 0.8541666666666666
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 345,
+          "credit": 4225683,
+          "credit_per_second": 2347.6016666666665,
+          "emitted_tokens": 305299,
+          "timely": 345,
+          "timely_rate": 0.7986111111111112
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 309,
+          "credit": 2175308,
+          "credit_per_second": 1208.5044444444445,
+          "emitted_tokens": 164412,
+          "timely": 308,
+          "timely_rate": 0.7129629629629629
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 316,
+          "credit": 2551758,
+          "credit_per_second": 1417.6433333333334,
+          "emitted_tokens": 180558,
+          "timely": 316,
+          "timely_rate": 0.7314814814814815
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 382,
+          "credit": 5978557,
+          "credit_per_second": 3321.4205555555554,
+          "emitted_tokens": 429290,
+          "timely": 380,
+          "timely_rate": 0.8796296296296297
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 284,
+          "credit": 3007654,
+          "credit_per_second": 1670.918888888889,
+          "emitted_tokens": 263276,
+          "timely": 282,
+          "timely_rate": 0.6527777777777778
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 303,
+          "credit": 3822647,
+          "credit_per_second": 2123.692777777778,
+          "emitted_tokens": 303989,
+          "timely": 303,
+          "timely_rate": 0.7013888888888888
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 240,
+          "credit": 2503495,
+          "credit_per_second": 1390.8305555555555,
+          "emitted_tokens": 248248,
+          "timely": 239,
+          "timely_rate": 0.5532407407407407
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 280,
+          "credit": 4459581,
+          "credit_per_second": 2477.545,
+          "emitted_tokens": 357568,
+          "timely": 277,
+          "timely_rate": 0.6412037037037037
+        }
+      },
+      "ablation": "plus_ab",
+      "kv_bw_work_enabled": true,
+      "kv_knee_cap_enabled": false,
+      "fit_kv_bw_crossover": 957.25,
+      "stage0_kv_cap_blocks": null
+    },
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_ac",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.0,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_ac_v0_llama8b_r2p0_1800s_j1171",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 14949.42,
+      "timely": 1820,
+      "complete": 1820,
+      "arrived": 3600,
+      "late_completed": 0,
+      "timely_rate_pct": 50.56,
+      "credited_weighted_tok_s": 14949.42,
+      "uncredited_before_dl_tok_s": 214.35,
+      "uncredited_after_dl_tok_s": 25.05,
+      "total_weighted_tok_s": 15188.82,
+      "leakage_pct": 1.58,
+      "http_prompt_tok_s": 6974.0,
+      "http_out_tok_s": 1026.8,
+      "server_prompt_tok_s": 7015.9,
+      "server_gen_tok_s": 1027.8,
+      "avg_running": 41.6,
+      "avg_kv_pct": 14.31,
+      "tpot_p50_ms": 39.891,
+      "tpot_p95_ms": 50.875,
+      "tpot_bins_p50_ms": [
+        39.799,
+        39.15,
+        39.968,
+        40.516,
+        40.349,
+        39.694
+      ],
+      "s0_ttft_p50_s": 11.225,
+      "sgt0_ttft_p50_s": 0.613,
+      "sgt0_ttft_p95_s": 1.968,
+      "e2e_p50_s": 52.02,
+      "e2e_p95_s": 141.25,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 3600,
+          "complete": 1820,
+          "credit": 26908954,
+          "credit_per_second": 14949.41888888889,
+          "emitted_tokens": 1848327,
+          "timely": 1820,
+          "timely_rate": 0.5055555555555555
+        },
+        "depth:2": {
+          "arrived": 360,
+          "complete": 4,
+          "credit": 70396,
+          "credit_per_second": 39.10888888888889,
+          "emitted_tokens": 5575,
+          "timely": 4,
+          "timely_rate": 0.011111111111111112
+        },
+        "depth:3": {
+          "arrived": 720,
+          "complete": 273,
+          "credit": 3003787,
+          "credit_per_second": 1668.7705555555556,
+          "emitted_tokens": 211162,
+          "timely": 273,
+          "timely_rate": 0.37916666666666665
+        },
+        "depth:4": {
+          "arrived": 1440,
+          "complete": 676,
+          "credit": 9151516,
+          "credit_per_second": 5084.175555555556,
+          "emitted_tokens": 636477,
+          "timely": 676,
+          "timely_rate": 0.46944444444444444
+        },
+        "depth:5": {
+          "arrived": 360,
+          "complete": 327,
+          "credit": 5167004,
+          "credit_per_second": 2870.5577777777776,
+          "emitted_tokens": 347470,
+          "timely": 327,
+          "timely_rate": 0.9083333333333333
+        },
+        "depth:6": {
+          "arrived": 720,
+          "complete": 540,
+          "credit": 9516251,
+          "credit_per_second": 5286.806111111111,
+          "emitted_tokens": 647643,
+          "timely": 540,
+          "timely_rate": 0.75
+        },
+        "domain:bbh": {
+          "arrived": 900,
+          "complete": 408,
+          "credit": 3063102,
+          "credit_per_second": 1701.7233333333334,
+          "emitted_tokens": 219491,
+          "timely": 408,
+          "timely_rate": 0.4533333333333333
+        },
+        "domain:deepresearch": {
+          "arrived": 900,
+          "complete": 532,
+          "credit": 15110321,
+          "credit_per_second": 8394.622777777779,
+          "emitted_tokens": 980887,
+          "timely": 532,
+          "timely_rate": 0.5911111111111111
+        },
+        "domain:mathematics": {
+          "arrived": 900,
+          "complete": 300,
+          "credit": 2550835,
+          "credit_per_second": 1417.1305555555555,
+          "emitted_tokens": 208861,
+          "timely": 300,
+          "timely_rate": 0.3333333333333333
+        },
+        "domain:pubmedqa": {
+          "arrived": 900,
+          "complete": 580,
+          "credit": 6184696,
+          "credit_per_second": 3435.9422222222224,
+          "emitted_tokens": 439088,
+          "timely": 580,
+          "timely_rate": 0.6444444444444445
+        },
+        "topology:1,1,1,1": {
+          "arrived": 360,
+          "complete": 191,
+          "credit": 1834125,
+          "credit_per_second": 1018.9583333333334,
+          "emitted_tokens": 134697,
+          "timely": 191,
+          "timely_rate": 0.5305555555555556
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 360,
+          "complete": 206,
+          "credit": 3704299,
+          "credit_per_second": 2057.943888888889,
+          "emitted_tokens": 256070,
+          "timely": 206,
+          "timely_rate": 0.5722222222222222
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 360,
+          "complete": 327,
+          "credit": 5167004,
+          "credit_per_second": 2870.5577777777776,
+          "emitted_tokens": 347470,
+          "timely": 327,
+          "timely_rate": 0.9083333333333333
+        },
+        "topology:1,3,1": {
+          "arrived": 360,
+          "complete": 247,
+          "credit": 2542572,
+          "credit_per_second": 1412.54,
+          "emitted_tokens": 178003,
+          "timely": 247,
+          "timely_rate": 0.6861111111111111
+        },
+        "topology:1,3,1,1": {
+          "arrived": 360,
+          "complete": 334,
+          "credit": 4113648,
+          "credit_per_second": 2285.36,
+          "emitted_tokens": 277766,
+          "timely": 334,
+          "timely_rate": 0.9277777777777778
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 360,
+          "complete": 334,
+          "credit": 5811952,
+          "credit_per_second": 3228.862222222222,
+          "emitted_tokens": 391573,
+          "timely": 334,
+          "timely_rate": 0.9277777777777778
+        },
+        "topology:2,2,1": {
+          "arrived": 360,
+          "complete": 26,
+          "credit": 461215,
+          "credit_per_second": 256.23055555555555,
+          "emitted_tokens": 33159,
+          "timely": 26,
+          "timely_rate": 0.07222222222222222
+        },
+        "topology:2,2,1,1": {
+          "arrived": 360,
+          "complete": 131,
+          "credit": 2580578,
+          "credit_per_second": 1433.6544444444444,
+          "emitted_tokens": 181843,
+          "timely": 131,
+          "timely_rate": 0.3638888888888889
+        },
+        "topology:3,1": {
+          "arrived": 360,
+          "complete": 4,
+          "credit": 70396,
+          "credit_per_second": 39.10888888888889,
+          "emitted_tokens": 5575,
+          "timely": 4,
+          "timely_rate": 0.011111111111111112
+        },
+        "topology:3,2,1,1": {
+          "arrived": 360,
+          "complete": 20,
+          "credit": 623165,
+          "credit_per_second": 346.2027777777778,
+          "emitted_tokens": 42171,
+          "timely": 20,
+          "timely_rate": 0.05555555555555555
+        }
+      },
+      "ablation": "plus_ac",
+      "kv_bw_work_enabled": false,
+      "kv_knee_cap_enabled": true,
+      "fit_kv_bw_crossover": null,
+      "stage0_kv_cap_blocks": 3829
+    },
+    {
+      "model": "Llama-3.1-8B",
+      "tp": 1,
+      "system": "ours_v0_mp_plus_ac",
+      "engine": "vLLM V0 0.6.3.post2 (vanilla MP)",
+      "rate_wf_s": 2.4,
+      "run_dir": "a800_p2_ablations_v0_20261215/formal/plus_ac_v0_llama8b_r2p4_1800s_j1165",
+      "gate": "PASS",
+      "swap_aborts": 0,
+      "kv_capacity_tokens": 451424,
+      "credit_per_s": 14024.09,
+      "timely": 1570,
+      "complete": 1571,
+      "arrived": 4320,
+      "late_completed": 1,
+      "timely_rate_pct": 36.34,
+      "credited_weighted_tok_s": 14024.09,
+      "uncredited_before_dl_tok_s": 196.26,
+      "uncredited_after_dl_tok_s": 26.03,
+      "total_weighted_tok_s": 14246.38,
+      "leakage_pct": 1.56,
+      "http_prompt_tok_s": 6713.0,
+      "http_out_tok_s": 941.7,
+      "server_prompt_tok_s": 6761.3,
+      "server_gen_tok_s": 942.8,
+      "avg_running": 39.2,
+      "avg_kv_pct": 14.5,
+      "tpot_p50_ms": 40.633,
+      "tpot_p95_ms": 52.334,
+      "tpot_bins_p50_ms": [
+        39.272,
+        39.078,
+        39.692,
+        41.911,
+        42.101,
+        42.498
+      ],
+      "s0_ttft_p50_s": 12.199,
+      "sgt0_ttft_p50_s": 0.626,
+      "sgt0_ttft_p95_s": 1.943,
+      "e2e_p50_s": 57.898,
+      "e2e_p95_s": 156.057,
+      "metrics_by_slice": {
+        "all": {
+          "arrived": 4320,
+          "complete": 1571,
+          "credit": 25243360,
+          "credit_per_second": 14024.08888888889,
+          "emitted_tokens": 1695011,
+          "timely": 1570,
+          "timely_rate": 0.36342592592592593
+        },
+        "depth:2": {
+          "arrived": 432,
+          "complete": 13,
+          "credit": 168937,
+          "credit_per_second": 93.85388888888889,
+          "emitted_tokens": 14824,
+          "timely": 13,
+          "timely_rate": 0.03009259259259259
+        },
+        "depth:3": {
+          "arrived": 864,
+          "complete": 209,
+          "credit": 2265198,
+          "credit_per_second": 1258.4433333333334,
+          "emitted_tokens": 162866,
+          "timely": 208,
+          "timely_rate": 0.24074074074074073
+        },
+        "depth:4": {
+          "arrived": 1728,
+          "complete": 526,
+          "credit": 7807828,
+          "credit_per_second": 4337.682222222223,
+          "emitted_tokens": 524170,
+          "timely": 526,
+          "timely_rate": 0.30439814814814814
+        },
+        "depth:5": {
+          "arrived": 432,
+          "complete": 332,
+          "credit": 5384144,
+          "credit_per_second": 2991.1911111111112,
+          "emitted_tokens": 358599,
+          "timely": 332,
+          "timely_rate": 0.7685185185185185
+        },
+        "depth:6": {
+          "arrived": 864,
+          "complete": 491,
+          "credit": 9617253,
+          "credit_per_second": 5342.918333333333,
+          "emitted_tokens": 634552,
+          "timely": 491,
+          "timely_rate": 0.5682870370370371
+        },
+        "domain:bbh": {
+          "arrived": 1080,
+          "complete": 380,
+          "credit": 2976994,
+          "credit_per_second": 1653.8855555555556,
+          "emitted_tokens": 209052,
+          "timely": 380,
+          "timely_rate": 0.35185185185185186
+        },
+        "domain:deepresearch": {
+          "arrived": 1080,
+          "complete": 536,
+          "credit": 15677525,
+          "credit_per_second": 8709.736111111111,
+          "emitted_tokens": 1006095,
+          "timely": 536,
+          "timely_rate": 0.4962962962962963
+        },
+        "domain:mathematics": {
+          "arrived": 1080,
+          "complete": 167,
+          "credit": 1374883,
+          "credit_per_second": 763.8238888888889,
+          "emitted_tokens": 113510,
+          "timely": 167,
+          "timely_rate": 0.15462962962962962
+        },
+        "domain:pubmedqa": {
+          "arrived": 1080,
+          "complete": 488,
+          "credit": 5213958,
+          "credit_per_second": 2896.6433333333334,
+          "emitted_tokens": 366354,
+          "timely": 487,
+          "timely_rate": 0.45092592592592595
+        },
+        "topology:1,1,1,1": {
+          "arrived": 432,
+          "complete": 74,
+          "credit": 933654,
+          "credit_per_second": 518.6966666666667,
+          "emitted_tokens": 66119,
+          "timely": 74,
+          "timely_rate": 0.1712962962962963
+        },
+        "topology:1,2,1,1,1,1": {
+          "arrived": 432,
+          "complete": 162,
+          "credit": 3511075,
+          "credit_per_second": 1950.5972222222222,
+          "emitted_tokens": 233258,
+          "timely": 162,
+          "timely_rate": 0.375
+        },
+        "topology:1,2,1,2,1": {
+          "arrived": 432,
+          "complete": 332,
+          "credit": 5384144,
+          "credit_per_second": 2991.1911111111112,
+          "emitted_tokens": 358599,
+          "timely": 332,
+          "timely_rate": 0.7685185185185185
+        },
+        "topology:1,3,1": {
+          "arrived": 432,
+          "complete": 200,
+          "credit": 2121764,
+          "credit_per_second": 1178.7577777777778,
+          "emitted_tokens": 151929,
+          "timely": 199,
+          "timely_rate": 0.46064814814814814
+        },
+        "topology:1,3,1,1": {
+          "arrived": 432,
+          "complete": 371,
+          "credit": 4529747,
+          "credit_per_second": 2516.5261111111113,
+          "emitted_tokens": 306769,
+          "timely": 371,
+          "timely_rate": 0.8587962962962963
+        },
+        "topology:1,3,1,1,1,1": {
+          "arrived": 432,
+          "complete": 329,
+          "credit": 6106178,
+          "credit_per_second": 3392.321111111111,
+          "emitted_tokens": 401294,
+          "timely": 329,
+          "timely_rate": 0.7615740740740741
+        },
+        "topology:2,2,1": {
+          "arrived": 432,
+          "complete": 9,
+          "credit": 143434,
+          "credit_per_second": 79.68555555555555,
+          "emitted_tokens": 10937,
+          "timely": 9,
+          "timely_rate": 0.020833333333333332
+        },
+        "topology:2,2,1,1": {
+          "arrived": 432,
+          "complete": 61,
+          "credit": 1682518,
+          "credit_per_second": 934.7322222222223,
+          "emitted_tokens": 108336,
+          "timely": 61,
+          "timely_rate": 0.1412037037037037
+        },
+        "topology:3,1": {
+          "arrived": 432,
+          "complete": 13,
+          "credit": 168937,
+          "credit_per_second": 93.85388888888889,
+          "emitted_tokens": 14824,
+          "timely": 13,
+          "timely_rate": 0.03009259259259259
+        },
+        "topology:3,2,1,1": {
+          "arrived": 432,
+          "complete": 20,
+          "credit": 661909,
+          "credit_per_second": 367.7272222222222,
+          "emitted_tokens": 42946,
+          "timely": 20,
+          "timely_rate": 0.046296296296296294
+        }
+      },
+      "ablation": "plus_ac",
+      "kv_bw_work_enabled": false,
+      "kv_knee_cap_enabled": true,
+      "fit_kv_bw_crossover": null,
+      "stage0_kv_cap_blocks": 3829
     }
   ]
 }
