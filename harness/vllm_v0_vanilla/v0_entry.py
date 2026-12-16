@@ -43,6 +43,23 @@ def _assert_vanilla_vllm(expected_vllm_root):
     return vllm, vllm_file
 
 
+def _send_expired_outputs(mp, factory):
+    """End MP streams that native abort (normally client-initiated) leaves open."""
+    pending = mp.engine.scheduler[0].expired_groups
+    if not pending:
+        return
+    outputs = []
+    for group, reason, computed in pending:
+        result = factory.create(group, mp.engine.seq_id_to_seq_group, use_cache=False)
+        if result is None or not result.finished or len(result.outputs) != 1:
+            raise RuntimeError("expired replay request has no terminal output")
+        result.outputs[0].stop_reason = reason
+        result.computed_prompt_tokens = computed
+        outputs.append(result)
+    mp._send_outputs(outputs)
+    pending.clear()
+
+
 def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root, fit_path, frontend_pid):
     """Install engine-side hooks inside the spawned MQLLMEngine process."""
     assert mode in ("native_v0", "ours_v0"), f"invalid mode: {mode}"
@@ -76,6 +93,7 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
     from vllm.engine.output_processor.stop_checker import StopChecker
     from vllm.sequence import SequenceStatus
 
+    from ours1.chain_forecast import MIN_RECHECK_BUDGET, MIN_SURVIVORS
     from v0_scheduler import REQUEST_XARGS, SEQ_TARGET, V0ChainScheduler, V0ReplayScheduler
 
     # 1. Extract _ours1_xargs carried over ZMQ RPCProcessRequest before engine.add_request().
@@ -88,6 +106,18 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
         return orig_handle_process(self, request)
 
     mp_engine.MQLLMEngine._handle_process_request = handle_process_hook
+
+    if mode == "ours_v0":
+        from vllm.outputs import RequestOutputFactory
+
+        original_step = mp_engine.MQLLMEngine.engine_step
+
+        def engine_step_hook(self):
+            outputs = original_step(self)
+            _send_expired_outputs(self, RequestOutputFactory)
+            return outputs
+
+        mp_engine.MQLLMEngine.engine_step = engine_step_hook
 
     # 2. Exact-length replay stopping hook (identical invariant to v1_replay.py).
     orig_stop = StopChecker.maybe_stop_sequence
@@ -112,7 +142,18 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
         if mode == "ours_v0":
             V0ChainScheduler._init_model_config = model_config
             V0ChainScheduler._init_fit_path = fit_path
+            V0ChainScheduler._init_v3 = json.loads(os.environ.get("V0_ADAPTER_V3", "{}"))
             V0ChainScheduler._init_ablation = os.environ.get("V0_ADAPTER_ABLATION", "full")
+            V0ChainScheduler._init_domain_agnostic = (
+                os.environ.get("V0_ADAPTER_DOMAIN_AGNOSTIC", "0").strip().lower()
+                in ("1", "true", "yes")
+            )
+            V0ChainScheduler._init_urgency_lambda = float(
+                os.environ.get("V0_ADAPTER_URGENCY_LAMBDA", "0.0")
+            )
+            V0ChainScheduler._init_urgency_delta_stages = float(
+                os.environ.get("V0_ADAPTER_URGENCY_DELTA_STAGES", "1.0")
+            )
             llm_engine.Scheduler = V0ChainScheduler
         else:
             llm_engine.Scheduler = V0ReplayScheduler
@@ -170,6 +211,18 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
         if mode == "ours_v0":
             receipt.update(
                 ablation=sched.ablation,
+                v3=sched.v3,
+                v3_min_survivors=MIN_SURVIVORS,
+                v3_min_recheck_budget=MIN_RECHECK_BUDGET,
+                adaptive_throughput=sched.workflow_planner.forecaster.adaptive_throughput,
+                recheck_throughput=sched.recheck_throughput,
+                require_replacement=sched.require_replacement,
+                domain_agnostic=bool(sched.domain_agnostic),
+                fit_domain_agnostic=bool(sched.workflow_planner.forecaster.domain_agnostic),
+                urgency_lambda=float(sched.urgency_lambda),
+                urgency_delta_stages=float(sched.urgency_delta_stages),
+                fit_urgency_lambda=float(sched.workflow_planner.forecaster.urgency_lambda),
+                fit_urgency_delta_units=float(sched.workflow_planner.forecaster.urgency_delta_units),
                 kv_bw_work_enabled=bool(sched.kv_bw_work_enabled),
                 kv_knee_cap_enabled=bool(sched.kv_knee_cap_enabled),
                 kv_bw_profile=sched.kv_bw_profile,
@@ -178,6 +231,7 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
                 kv_parity_tokens=sched.kv_parity_tokens,
                 stage0_kv_cap_blocks=sched._workflow_stage0_kv_cap_blocks,
                 fit_sha256=sched.fit_sha256,
+                legacy_single_bos=sched.workflow_planner.forecaster.legacy_single_bos,
             )
         Path(receipt_path).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 
@@ -196,6 +250,67 @@ def run_mp_engine_hook(engine_args, usage_context, ipc_path):
     )
     from vllm.engine.multiprocessing.engine import run_mp_engine
     return run_mp_engine(engine_args, usage_context, ipc_path)
+
+
+async def stream_generator_hook(
+    self, request, result_generator, request_id, created_time, model_name,
+    num_prompts, tokenizer, request_metadata,
+):
+    num_choices = 1 if request.n is None else request.n
+    sent_prompt = [False] * (num_choices * num_prompts)
+    num_prompt_tokens = [0] * num_prompts
+    num_output_tokens = [0] * (num_choices * num_prompts)
+    try:
+        async for prompt_idx, res in result_generator:
+            prompt_ids = res.prompt_token_ids
+            if prompt_ids is not None:
+                num_prompt_tokens[prompt_idx] = len(prompt_ids)
+            for output in res.outputs:
+                i = output.index + prompt_idx * num_choices
+                delta_ids = list(output.token_ids)
+                if not output.finish_reason and not output.text and not delta_ids and not num_output_tokens[i]:
+                    continue
+                num_output_tokens[i] += len(delta_ids)
+                choice = {
+                    "index": i,
+                    "text": output.text,
+                    "token_ids": delta_ids,
+                    "finish_reason": output.finish_reason,
+                    "stop_reason": output.stop_reason,
+                }
+                if hasattr(res, "computed_prompt_tokens"):
+                    choice["computed_prompt_tokens"] = res.computed_prompt_tokens
+                if not sent_prompt[i] and prompt_ids is not None:
+                    choice["prompt_token_ids"] = list(prompt_ids)
+                    sent_prompt[i] = True
+                chunk = {
+                    "id": request_id,
+                    "object": "text_completion",
+                    "created": created_time,
+                    "model": model_name,
+                    "choices": [choice],
+                }
+                yield f"data: {json.dumps(chunk, separators=(',', ':'))}\n\n"
+        tot_p = sum(num_prompt_tokens)
+        tot_c = sum(num_output_tokens)
+        final_chunk = {
+            "id": request_id,
+            "object": "text_completion",
+            "created": created_time,
+            "model": model_name,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": tot_p,
+                "completion_tokens": tot_c,
+                "total_tokens": tot_p + tot_c,
+            },
+        }
+        yield f"data: {json.dumps(final_chunk, separators=(',', ':'))}\n\n"
+        yield "data: [DONE]\n\n"
+    except Exception as exc:
+        err = {"error": {"message": str(exc), "type": type(exc).__name__}}
+        yield f"data: {json.dumps(err, separators=(',', ':'))}\n\n"
+        yield "data: [DONE]\n\n"
 
 
 def install_frontend(expected_vllm_root):
@@ -249,64 +364,6 @@ def install_frontend(expected_vllm_root):
     mp_client.RPCProcessRequest = rpc_process_request_factory
 
     # 3. Emit exact prompt_token_ids + delta token_ids + usage in SSE stream for replay_http.py.
-    async def stream_generator_hook(
-        self, request, result_generator, request_id, created_time, model_name,
-        num_prompts, tokenizer, request_metadata,
-    ):
-        num_choices = 1 if request.n is None else request.n
-        sent_prompt = [False] * (num_choices * num_prompts)
-        num_prompt_tokens = [0] * num_prompts
-        num_output_tokens = [0] * (num_choices * num_prompts)
-        try:
-            async for prompt_idx, res in result_generator:
-                prompt_ids = res.prompt_token_ids
-                if prompt_ids is not None:
-                    num_prompt_tokens[prompt_idx] = len(prompt_ids)
-                for output in res.outputs:
-                    i = output.index + prompt_idx * num_choices
-                    delta_ids = list(output.token_ids)
-                    if not output.text and not delta_ids and not num_output_tokens[i]:
-                        continue
-                    num_output_tokens[i] += len(delta_ids)
-                    choice = {
-                        "index": i,
-                        "text": output.text,
-                        "token_ids": delta_ids,
-                        "finish_reason": output.finish_reason,
-                        "stop_reason": output.stop_reason,
-                    }
-                    if not sent_prompt[i] and prompt_ids is not None:
-                        choice["prompt_token_ids"] = list(prompt_ids)
-                        sent_prompt[i] = True
-                    chunk = {
-                        "id": request_id,
-                        "object": "text_completion",
-                        "created": created_time,
-                        "model": model_name,
-                        "choices": [choice],
-                    }
-                    yield f"data: {json.dumps(chunk, separators=(',', ':'))}\n\n"
-            tot_p = sum(num_prompt_tokens)
-            tot_c = sum(num_output_tokens)
-            final_chunk = {
-                "id": request_id,
-                "object": "text_completion",
-                "created": created_time,
-                "model": model_name,
-                "choices": [],
-                "usage": {
-                    "prompt_tokens": tot_p,
-                    "completion_tokens": tot_c,
-                    "total_tokens": tot_p + tot_c,
-                },
-            }
-            yield f"data: {json.dumps(final_chunk, separators=(',', ':'))}\n\n"
-            yield "data: [DONE]\n\n"
-        except Exception as exc:
-            err = {"error": {"message": str(exc), "type": type(exc).__name__}}
-            yield f"data: {json.dumps(err, separators=(',', ':'))}\n\n"
-            yield "data: [DONE]\n\n"
-
     serving_completion.OpenAIServingCompletion.completion_stream_generator = stream_generator_hook
 
     # 4. Route spawned MQLLMEngine process through a cleanly importable module target.

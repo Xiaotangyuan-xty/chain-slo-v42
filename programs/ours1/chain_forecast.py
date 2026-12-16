@@ -1,5 +1,7 @@
 """Pure frozen natural-EOS FIT chain forecasting with domain-level fallback."""
+from bisect import bisect_right
 from collections import Counter, OrderedDict
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -31,22 +33,54 @@ def topology_json(key):
     return [key[0], key[1], list(key[2])]
 
 
+MIN_SURVIVORS = 24
+MIN_RECHECK_BUDGET = 32
+
+
+@dataclass(frozen=True)
+class Continuation:
+    donors: int
+    probability: float
+    credit_per_weighted_token: float
+    credit_per_work: float
+
+
 class StageForecaster:
     """Frozen natural-EOS donor forecaster with exact-topology retrieval and domain fallback."""
 
     def __init__(self, model=None, future_cache_capacity=8192,
                  static_cache_capacity=4096, *, masked_widths=None,
                  include_future_work=True, include_future_critical=True,
-                 include_future_credit=True, kv_bw_crossover=None):
+                 include_future_credit=True, kv_bw_crossover=None,
+                 domain_agnostic=False, urgency_lambda=0.0,
+                 urgency_delta_stages=1.0, adaptive_throughput=False):
         self.model = dict(DEFAULT_MODEL)
         self.model.update(model or {})
         self.records = list(self.model.get('records', []))
+        # Original mixed Llama-3.1 banks encoded the stripped template without
+        # the one BOS token added by the serving tokenizer. Leave source data
+        # immutable so fork() and repeated loads cannot apply the offset twice.
+        self.legacy_single_bos = (
+            self.model.get("schema") == "ours1_fit_mixed_v1"
+            and self.model.get("model_key") == "llama8"
+            and "single_inputs_include_special_tokens" not in self.model
+        )
+        if self.legacy_single_bos:
+            for index, record in enumerate(self.records):
+                if record.get("source") == "lmsys_disjoint_fit_v1":
+                    stage, = record["stages"]
+                    length, = stage["inputs"]
+                    self.records[index] = dict(record, stages=[dict(stage, inputs=[length + 1])])
         self.fit_records = self.records
         self.masked_widths = {tuple(int(w) for w in item)
                               for item in (masked_widths or ())}
         self.include_future_work = bool(include_future_work)
         self.include_future_critical = bool(include_future_critical)
         self.include_future_credit = bool(include_future_credit)
+        self.domain_agnostic = bool(domain_agnostic)
+        self.adaptive_throughput = bool(adaptive_throughput)
+        self.urgency_lambda = max(0.0, float(urgency_lambda))
+        self.urgency_delta_stages = max(0.0, float(urgency_delta_stages))
         self.kv_bw_crossover = (
             float(kv_bw_crossover)
             if kv_bw_crossover is not None and float(kv_bw_crossover) > 0
@@ -60,19 +94,44 @@ class StageForecaster:
         self.incumbent_factor = float(self.model.get('incumbent_density_factor', 1.25))
 
         self.features = {}
+        self.active_records = []
         self.fit_by_topology = {}
+        self.fit_by_shape = {}
         self.fit_by_domain = {}
         self.fit_counts = Counter()
+        self.shape_counts = Counter()
         self.active_fit_record_count = 0
+        stage_crit_outs = []
         for row in self.records:
             rtop = record_topology(row)
             if rtop[2] in self.masked_widths:
                 continue
             self.active_fit_record_count += 1
+            self.active_records.append(row)
             self.features[row['id']] = self._make_features(row)
+            shape = (rtop[1], rtop[2])
             self.fit_by_topology.setdefault(rtop, []).append(row)
+            self.fit_by_shape.setdefault(shape, []).append(row)
             self.fit_by_domain.setdefault(row.get('domain'), []).append(row)
             self.fit_counts[rtop] += 1
+            self.shape_counts[shape] += 1
+            for st in row['stages']:
+                if st['outputs']:
+                    stage_crit_outs.append(max(st['outputs']))
+        if stage_crit_outs:
+            stage_crit_outs.sort()
+            mid = len(stage_crit_outs) // 2
+            self.median_stage_decode_units = (
+                float(stage_crit_outs[mid])
+                if len(stage_crit_outs) % 2 == 1
+                else 0.5 * (stage_crit_outs[mid - 1] + stage_crit_outs[mid])
+            )
+        else:
+            self.median_stage_decode_units = 0.0
+        self.urgency_delta_units = (
+            self.urgency_delta_stages * self.median_stage_decode_units
+            if self.urgency_lambda > 0.0 else 0.0
+        )
 
         self.future_cache = OrderedDict()
         self.future_cache_capacity = future_cache_capacity
@@ -98,9 +157,11 @@ class StageForecaster:
 
     def fork(self, *, masked_widths=None, include_future_work=None,
              include_future_critical=None, include_future_credit=None,
-             kv_bw_crossover=None):
+             kv_bw_crossover=None, domain_agnostic=None,
+             urgency_lambda=None, urgency_delta_stages=None):
         value = type(self)(
             self.model,
+            adaptive_throughput=self.adaptive_throughput,
             future_cache_capacity=self.future_cache_capacity,
             static_cache_capacity=self.static_cache_capacity,
             masked_widths=(
@@ -118,10 +179,25 @@ class StageForecaster:
             kv_bw_crossover=(
                 self.kv_bw_crossover if kv_bw_crossover is None
                 else kv_bw_crossover),
+            domain_agnostic=(
+                self.domain_agnostic if domain_agnostic is None
+                else domain_agnostic),
+            urgency_lambda=(
+                self.urgency_lambda if urgency_lambda is None
+                else urgency_lambda),
+            urgency_delta_stages=(
+                self.urgency_delta_stages if urgency_delta_stages is None
+                else urgency_delta_stages),
         )
         value.fit_path = self.fit_path
         value.fit_sha256 = self.fit_sha256
         return value
+
+    def _lookup_key(self, meta):
+        if self.domain_agnostic:
+            return ('*', int(meta['stages']),
+                    tuple(int(width) for width in meta['widths']))
+        return topology_key(meta)
 
     @staticmethod
     def _make_features(row):
@@ -137,7 +213,7 @@ class StageForecaster:
         current = {i: z['declared_input']
                    for i, z in observed.get(stage, {}).items()}
         current.update({v['member']: v['declared_input'] for v in views})
-        key = topology_key(meta)
+        key = self._lookup_key(meta)
         signature = (key,
                      tuple(sorted(current.items())),
                      tuple((sid, tuple((i, z['declared_input'], z['output'])
@@ -150,13 +226,23 @@ class StageForecaster:
             return cached[1]
         self.stats['neighbor_cache_misses'] += 1
 
-        # Exact-topology frozen FIT retrieval with automatic domain-level fallback.
-        pool = self.fit_by_topology.get(key)
-        if not pool:
-            pool = [row for row in self.fit_by_domain.get(key[0], ())
-                    if len(row['stages']) >= meta['stages']]
-            if pool:
-                self.stats['domain_fallback_retrievals'] += 1
+        if self.domain_agnostic:
+            # Domain-agnostic structural retrieval: match exact (stages, widths)
+            # across the entire bank, falling back to any record with >= stages.
+            pool = self.fit_by_shape.get((key[1], key[2]))
+            if not pool:
+                pool = [row for row in self.active_records
+                        if len(row['stages']) >= meta['stages']]
+                if pool:
+                    self.stats['global_fallback_retrievals'] += 1
+        else:
+            # Exact-topology frozen FIT retrieval with automatic domain-level fallback.
+            pool = self.fit_by_topology.get(key)
+            if not pool:
+                pool = [row for row in self.fit_by_domain.get(key[0], ())
+                        if len(row['stages']) >= meta['stages']]
+                if pool:
+                    self.stats['domain_fallback_retrievals'] += 1
         if not pool:
             return []
         current_log = math.log1p(
@@ -180,6 +266,69 @@ class StageForecaster:
         result = sorted(pool, key=distance)[:self.k]
         meta['neighbor_cache'][stage] = (signature, result)
         return result
+
+    def _single_tiers(self, domain, prompt, cap, cache):
+        """Order only single-request donors. Cache immutable tiers per request."""
+        key = ("single", domain, prompt, cap, self.adaptive_throughput)
+        if key in cache:
+            return cache[key]
+        pool = (self.fit_by_shape.get((1, (1,)), ()) if self.domain_agnostic
+                else self.fit_by_topology.get((domain, 1, (1,)), ()))
+        log_prompt = math.log1p(prompt)
+        ordered = sorted(pool, key=lambda row: (
+            abs(self._feature(row)[0][0] - log_prompt), str(row["id"])))
+        tiers = []
+        size = max(1, self.k)
+        while ordered:
+            rows = ordered[:size]
+            lengths = sorted(min(cap, row["stages"][0]["outputs"][0]) for row in rows)
+            tiers.append((rows, lengths))
+            if not self.adaptive_throughput or size >= len(ordered):
+                break
+            size *= 2
+        cache[key] = tiers
+        return tiers
+
+    def _single_distribution(self, domain, prompt, cap, generated, budget, cache):
+        # For admission, widen near the median feasibility gate (roughly
+        # two standard errors at p=0.5). For decode, condition on survival.
+        rows, lengths, start = [], [], 0
+        for rows, lengths in self._single_tiers(domain, prompt, cap, cache):
+            start = bisect_right(lengths, generated)
+            count = len(lengths) - start
+            if count < MIN_SURVIVORS:
+                continue
+            if not generated:
+                timely = bisect_right(lengths, budget, lo=start) - start
+                if abs(timely - count / 2) <= math.sqrt(count):
+                    continue
+            break
+        return rows, lengths[start:] if start else lengths
+
+    def continuation(self, domain, request, slack, token_seconds, cache):
+        """Estimate future cost only, but credit the whole request on success."""
+        budget = slack / token_seconds
+        generated = request.generated
+        if budget <= MIN_RECHECK_BUDGET or generated <= 0:
+            return None
+        _, lengths = self._single_distribution(
+            domain, request.prompt, request.max_tokens, generated, budget, cache)
+        if len(lengths) < MIN_SURVIVORS:
+            return None  # No irreversible stop based on a sparse or empty tail.
+        timely = credit = tokens = work = 0
+        for length in lengths:
+            remaining = length - generated
+            if remaining <= budget:
+                timely += 1
+                credit += request.prompt + 8 * length
+            cost = min(remaining, budget)
+            tokens += cost
+            if self.kv_bw_crossover:
+                avg_context = request.prompt + generated + 0.5 * cost
+                cost *= 1 + avg_context / self.kv_bw_crossover
+            work += cost
+        return Continuation(len(lengths), timely / len(lengths),
+                            credit / (8 * tokens), credit / work)
 
     @staticmethod
     def member_target(row, stage, member, width, cap):
@@ -270,7 +419,11 @@ class StageForecaster:
             remaining = [max(0., self.member_target(
                 row, stage, view['member'], width, view['max_tokens']) -
                 view['generated']) for view in views]
-            if survival_backoff:
+            if survival_backoff and self.adaptive_throughput and meta.get("request_type") == 1:
+                # All observations have ended. Use the public cap as a
+                # conservative bound on resumed work; never invent a short tail.
+                remaining = [max(0, v["max_tokens"] - v["generated"]) for v in views]
+            elif survival_backoff:
                 remaining = [min(max(0, view['max_tokens'] - view['generated']),
                                  max(25., value))
                              for view, value in zip(views, remaining)]
@@ -327,9 +480,14 @@ class StageForecaster:
             survival_backoff,
         )
 
+    def first_token_seconds(self, prefill_tokens, token_seconds):
+        return (prefill_tokens / self.prefill_unit + 1.0) * token_seconds
+
     def _estimate(self, meta, stage, views, slack, token_seconds):
-        key = topology_key(meta)
-        fit_donors = self.fit_counts.get(key, 0)
+        key = self._lookup_key(meta)
+        fit_donors = (self.shape_counts.get((key[1], key[2]), 0)
+                      if self.domain_agnostic
+                      else self.fit_counts.get(key, 0))
         width = meta['widths'][stage]
         live = {view['member'] for view in views}
         done = meta['observed'].get(stage, {})
@@ -341,7 +499,16 @@ class StageForecaster:
                              len(missing), supported=True,
                              slack=slack, expired=True,
                              topology=key, fit_donors=fit_donors)
-        donors = self.neighbors(meta, stage, views)
+        adaptive = self.adaptive_throughput and meta.get("request_type") == 1
+        if adaptive:
+            view, = views
+            budget = ((slack / token_seconds - self.guard_units) / self.factor
+                      - view["prefill_tokens"] / self.prefill_unit)
+            donors, _ = self._single_distribution(
+                meta["chain_domain"], view["declared_input"], view["max_tokens"],
+                view["generated"], budget, meta["neighbor_cache"])
+        else:
+            donors = self.neighbors(meta, stage, views)
         if not donors:
             return self.zero('no_fit_donor', len(missing),
                              slack=slack, expired=False,
@@ -362,7 +529,7 @@ class StageForecaster:
                        v.get('prompt', v['declared_input']),
                        v['prefill_tokens'], v['max_tokens'])
                       for v in sorted(views, key=lambda item: item['member'])),
-                observed_sig)
+                observed_sig, len(donors) if adaptive else None)
             cached = self.static_eval_cache.get(static_key)
         else:
             cached = None
@@ -386,14 +553,47 @@ class StageForecaster:
         critical = [u * token_seconds for u in critical_units]
         n = len(critical)
         ordered_critical = sorted(critical)
+        delta_s = (
+            self.urgency_delta_units * token_seconds
+            if self.urgency_lambda > 0.0 and self.urgency_delta_units > 0.0
+            else 0.0
+        )
+        ttft_slo = meta.get('ttft_slo_s')
+        tbt_slo = meta.get('tbt_slo_s')
         timely_credit = 0.0
         timely_count = 0
-        for val, cred in zip(critical, credits):
-            if val <= slack:
-                timely_count += 1
-                timely_credit += cred
+        delayed_timely_credit = 0.0
+        if ttft_slo is not None and tbt_slo is not None:
+            # Zero-oracle Latency SLO evaluation: TTFT <= ttft_slo and TPOT <= tbt_slo.
+            elapsed_s = float(meta.get('elapsed_s', 0.0))
+            waiting_unstarted = bool(views) and all(v['generated'] == 0 for v in views)
+            prefill = max((v['prefill_tokens'] for v in views), default=0)
+            prefill_s = self.first_token_seconds(prefill, token_seconds)
+            ttft_ok = (not waiting_unstarted) or (elapsed_s + prefill_s <= ttft_slo)
+            tbt_ok = token_seconds <= tbt_slo
+            if ttft_ok and tbt_ok:
+                timely_count = n
+                timely_credit = sum(credits)
+                # A whole-stage delay often exceeds every TTFT tier. Average
+                # the loss over delays in [0, min(stage horizon, TTFT budget)].
+                delayed_timely_credit = timely_credit
+                if waiting_unstarted and delta_s > 0.0:
+                    headroom = max(0.0, ttft_slo - elapsed_s - prefill_s)
+                    horizon = min(delta_s, ttft_slo)
+                    delayed_timely_credit *= min(1.0, headroom / horizon)
+        else:
+            for val, cred in zip(critical, credits):
+                if val <= slack:
+                    timely_count += 1
+                    timely_credit += cred
+                    if delta_s > 0.0 and val + delta_s <= slack:
+                        delayed_timely_credit += cred
         probability = timely_count / n
         expected_credit = timely_credit / n
+        urgency_loss = (
+            (timely_credit - delayed_timely_credit) / n
+            if delta_s > 0.0 else 0.0
+        )
         return {
             'supported': True, 'probability': probability,
             'remaining_work': mean_work,
@@ -403,8 +603,9 @@ class StageForecaster:
             'slack_seconds': float(slack),
             'expired': False,
             'current_remaining_tokens': mean_current,
-            'score': expected_credit / mean_work,
+            'score': (expected_credit + self.urgency_lambda * urgency_loss) / mean_work,
             'expected_credited_tokens': expected_credit,
+            'urgency_loss_tokens': urgency_loss,
             'mean_chain_tokens': mean_chain_tokens,
             'donors': donor_count, 'fit_donors': fit_donors,
             'topology': key, 'survival_backoff': survival_backoff,

@@ -76,18 +76,18 @@ def load(study, workload_path, requested_window, smoke):
             main.append((job, check_root(job)))
     warmup = [(j, check_root(j)) for j in work.get("warmup", ())]
     if smoke:
-        # Take one actual frozen root of each shape in the window, but submit
-        # them together enough to exercise Cohort under a small slot budget.
+        # Take one actual frozen root of each (request_type, shape) in the window,
+        # submitted together to exercise mixed types and Cohort under a small budget.
         choices = {}
         for job, stages in main:
-            choices.setdefault(tuple(job["stage_widths"]), (job, stages))
+            choices.setdefault((int(job.get("request_type", 2)), tuple(job["stage_widths"])), (job, stages))
         main = [
             ({**j, "arrival_offset_seconds": 0.1 * i}, stages)
             for i, (j, stages) in enumerate(choices.values())
         ]
         warmup = []
     need(bool(main), "no roots in the selected window")
-    manifest = dict(workload_sha256=work_sha, freeze_sha256=freeze_sha,
+    manifest = dict(accounting_version=2, workload_sha256=work_sha, freeze_sha256=freeze_sha,
                     seed=work["seed"], source_rate=work["rate"], window_seconds=window,
                     smoke=smoke,
                     roots=[j["collection_id"] for j, _ in main],
@@ -95,17 +95,28 @@ def load(study, workload_path, requested_window, smoke):
     return main, warmup, manifest
 
 
-def build_payload(model, chain, stages, domain, stage, member, deadline):
+def build_payload(model, chain, stages, domain, stage, member, deadline,
+                  *, ttft_slo=None, tbt_slo=None, ttft_deadline=None, request_type=None):
     entry = stages[stage][member]
     cap, target = entry["generation_cap"], entry["output_tokens"]
     metadata = dict(chain_id=chain, domain=domain, stage_widths=[len(s) for s in stages],
                     stage=stage, member=member, deadline_unix_s=deadline,
                     generation_caps=[s[0]["generation_cap"] for s in stages])
+    if request_type is not None:
+        metadata["request_type"] = request_type
+    if ttft_slo is not None and tbt_slo is not None:
+        metadata["ttft_slo_s"] = float(ttft_slo)
+        metadata["tbt_slo_s"] = float(tbt_slo)
+        if ttft_deadline is not None:
+            metadata["ttft_deadline_unix_s"] = float(ttft_deadline)
     return dict(model=model, prompt=entry["prompt"], max_tokens=cap, temperature=0,
                 seed=42 + int(member) + 100 * stage, ignore_eos=True, stream=True,
                 return_token_ids=True, stream_options={"include_usage": True},
                 vllm_xargs={"ours1": json.dumps(metadata, separators=(",", ":")),
                             "ours1_replay_target": target})
+
+
+EARLY_STOPS = ("early_stop_low_value", "early_stop_competition")
 
 
 class Stream:
@@ -138,6 +149,7 @@ class Stream:
             if ids is not None:
                 need(self.prompt is None or ids == self.prompt, "prompt ID sequence changed midstream")
                 self.prompt = ids
+                self.row["prompt_tokens"] = len(ids)
             delta = choice.get("token_ids") or ()
             if delta:
                 need(not self.row["finish_reason"], "token received after terminal choice")
@@ -146,10 +158,27 @@ class Stream:
                 self.tokens.extend(delta)
             if choice.get("finish_reason"):
                 self.row["finish_reason"] = choice["finish_reason"]
+                if choice["finish_reason"] == "abort":
+                    reason = choice.get("stop_reason")
+                    computed = choice.get("computed_prompt_tokens")
+                    need(reason in ("expired_waiting", "expired_running", *EARLY_STOPS)
+                         and self.prompt is not None and type(computed) is int
+                         and 0 <= computed <= len(self.prompt)
+                         and (not self.tokens or computed == len(self.prompt))
+                         and (reason not in EARLY_STOPS or 0 < len(self.tokens) < self.row["target"])
+                         and (reason != "expired_waiting" or not self.tokens and computed == 0),
+                         "invalid policy termination receipt")
+                    self.row.update(policy_outcome=reason, prompt_tokens=computed)
         self.row["output_tokens"] = len(self.tokens)
         need(len(self.tokens) <= self.row["target"], "replay target overshot")
 
     def finalize(self):
+        if self.row.get("policy_outcome"):
+            need(self.done and self.usage is not None and
+                 self.usage["completion_tokens"] == len(self.tokens) and
+                 self.usage["prompt_tokens"] == len(self.prompt),
+                 "incomplete policy termination receipt")
+            return False
         need(self.done and self.row["finish_reason"] == "length", "missing exact-length terminal response")
         need(self.usage is not None and self.prompt is not None, "missing native prompt or usage receipt")
         need(self.usage["prompt_tokens"] == len(self.prompt) and
@@ -180,6 +209,8 @@ class AnewStream:
             self.prompt = prompt
             if count and self.row["first_token"] is None:
                 self.row["first_token"] = stamp
+            if count:
+                self.row["prompt_tokens"], self.row["prompt_token_sha256"] = prompt
             self.row["output_tokens"] = count
             self.row["finish_reason"] = event["reason"]
 
@@ -212,16 +243,27 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
     ) as session:
         async def run_root(job, stages, phase):
             cid = job["collection_id"]
+            rtype = int(job.get("request_type", 2))
+            ttft_slo, tbt_slo, ttlt_slo = job["received_slo"]
             planned = origin + job["arrival_offset_seconds"] if phase == "main" else now()
             await asyncio.sleep(max(0, planned - now()))
             if now() >= cutoff:
                 return
-            budget = job["received_slo"][2] * len(stages)
+            if rtype == 2:
+                budget = ttlt_slo * len(stages)
+            elif rtype == 1:
+                budget = ttlt_slo
+            else:
+                # Latency request: upper-bound deadline without leaking oracle output_tokens;
+                # actual SLO attainment checks strict TTFT <= ttft_slo and TPOT <= tbt_slo.
+                budget = max(ttlt_slo, ttft_slo + stages[0][0]["generation_cap"] * tbt_slo)
             chain = f"v1-{manifest['seed']}-{phase}-{cid}"
             deadline = planned + budget
             deadline_unix = wall + (deadline - origin) if phase == "main" else time.time() + budget
             root = dict(collection_id=cid, chain_id=chain, task_id=job["task_id"],
                         phase=phase, domain=job["domain"], topology=job["stage_widths"],
+                        request_type=rtype, slo_tier=int(job.get("slo_tier", (cid % 4) + 1)),
+                        received_slo=list(job["received_slo"]),
                         planned=planned, start=now(), deadline=deadline, stages=[],
                         status="RUNNING")
             roots.append(root)
@@ -232,23 +274,31 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
                     raise asyncio.CancelledError
                 row["start"] = started
                 if anew_inputs is None:
-                    payload = build_payload(model, chain, stages, job["domain"], sid, member, deadline_unix)
+                    payload = build_payload(
+                        model, chain, stages, job["domain"], sid, member, deadline_unix,
+                        request_type=rtype, ttft_slo=(ttft_slo if rtype == 0 else None),
+                        tbt_slo=(tbt_slo if rtype == 0 else None),
+                        ttft_deadline=(deadline_unix - budget + ttft_slo if rtype == 0 else None),
+                    )
                     stream = Stream(row)
                 else:
                     entry = stages[sid][member]
                     payload = dict(
                         request_info=dict(
-                            request_type=2, collection_id=cid, stage_id=sid, request_id=member,
-                            deadline=job["received_slo"][2], prompt=entry["prompt"],
+                            request_type=rtype, collection_id=cid, stage_id=sid, request_id=member,
+                            deadline=ttlt_slo, prompt=entry["prompt"],
                             input_len=anew_inputs[entry["prompt_sha256"]], output_len=1024,
                             state=entry.get("state", ""),
                         ),
-                        slo_constraint=job["received_slo"], num_stages=len(stages),
-                        requests_per_stage=job["stage_widths"], served_time=started - planned,
+                        slo_constraint=job["received_slo"],
                         stream=True, target_output_length=entry["output_tokens"],
                         sampling_params=dict(temperature=0, top_k=1, seed=42 + member + 100 * sid,
                                              max_tokens=entry["generation_cap"], ignore_eos=True, n=1),
                     )
+                    if rtype == 2:
+                        payload["num_stages"] = len(stages)
+                        payload["requests_per_stage"] = job["stage_widths"]
+                        payload["served_time"] = started - planned
                     stream = AnewStream(row)
                 async with session.post(url, json=payload) as res:
                     if res.status != 200:
@@ -284,6 +334,9 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
                             group.create_task(run_member(sid, i, row))
                     # An internally canceled member may not propagate from a
                     # TaskGroup; never translate that into a completed barrier.
+                    if any(row.get("policy_outcome") for row in entries):
+                        root["status"] = "TERMINATED"
+                        return
                     if any(row["end"] is None or row["end"] >= cutoff for row in entries):
                         root["status"] = "CENSORED"
                         return
@@ -323,6 +376,31 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
     return summarize(manifest, roots, cutoff)
 
 
+POLICY_OUTCOMES = (*EARLY_STOPS, "expired_running", "expired_waiting", "admission_drop", "engine_abort")
+
+
+def outcome(root, rows, cutoff, timely):
+    # One mutually exclusive root reason; member-level reasons remain in ROOTS.
+    reasons = {r["policy_outcome"] for r in rows if r.get("policy_outcome")}
+    need(reasons.issubset(POLICY_OUTCOMES), "unknown policy outcome")
+    if reasons.intersection(EARLY_STOPS):
+        need(root.get("request_type") == 1 and len(rows) == 1, "invalid early-stop request type")
+    if reasons:
+        need(root["status"] != "COMPLETE", "policy termination scored as complete")
+        return next(reason for reason in POLICY_OUTCOMES if reason in reasons)
+    need(root["status"] != "TERMINATED", "missing policy termination receipt")
+    if timely:
+        return "timely"
+    if root["status"] == "COMPLETE" and root["end"] < cutoff:
+        return "slo_miss"
+    if root.get("request_type") == 0:
+        first = rows[0]["first_token"] if rows else None
+        missed = (first if first is not None else cutoff) > root["planned"] + root["received_slo"][0]
+    else:
+        missed = root["deadline"] <= cutoff
+    return "expired_at_cutoff" if missed else "window_cutoff"
+
+
 def summarize(manifest, roots, cutoff):
     main = [r for r in roots if r["phase"] == "main"]
     window = manifest["window_seconds"]
@@ -330,22 +408,57 @@ def summarize(manifest, roots, cutoff):
     if manifest["smoke"]:
         need(all(r["status"] == "COMPLETE" and r["end"] < cutoff for r in main),
              "the frozen replay smoke must finish all its roots")
+    detailed = manifest.get("accounting_version", 1) >= 2
+    type_names = {0: "latency", 1: "throughput", 2: "workflow"}
     totals = defaultdict(lambda: dict(arrived=0, timely=0, complete=0, credit=0, emitted_tokens=0))
     for root in main:
-        need(root["status"] in ("COMPLETE", "CENSORED"), "technical errors in root trace")
+        need(root["status"] in ("COMPLETE", "CENSORED", "TERMINATED"), "technical errors in root trace")
         complete = root["status"] == "COMPLETE" and root["end"] < cutoff
-        timely = complete and root["end"] <= root["deadline"]
+        rtype = int(root.get("request_type", 2))
         rows = [r for s in root["stages"] for r in s]
+        if rtype == 0:
+            if complete and rows:
+                r0 = rows[0]
+                slo = root["received_slo"]
+                ttft = r0["first_token"] - root["planned"]
+                out_n = r0["output_tokens"]
+                tpot = ((r0["end"] - r0["first_token"]) / (out_n - 1)) if out_n > 1 else 0.0
+                timely = (ttft <= slo[0]) and (tpot <= slo[1])
+            else:
+                timely = False
+        else:
+            timely = complete and root["end"] <= root["deadline"]
         credit = sum(r["prompt_tokens"] + 8 * r["output_tokens"] for r in rows) if timely else 0
-        for key in ("all", "depth:" + str(len(root["topology"])),
-                    "topology:" + ",".join(map(str, root["topology"])), "domain:" + root["domain"]):
+        if detailed:
+            reason = outcome(root, rows, cutoff, timely)
+            work = sum((r["prompt_tokens"] or 0) + 8 * r["output_tokens"] for r in rows)
+        keys = [
+            "all",
+            "depth:" + str(len(root["topology"])),
+            "topology:" + ",".join(map(str, root["topology"])),
+            "domain:" + root["domain"],
+        ]
+        if "request_type" in root:
+            keys.append("type:" + type_names.get(rtype, str(rtype)))
+        if "slo_tier" in root:
+            keys.append("tier:" + str(root["slo_tier"]))
+        for key in keys:
             values = totals[key]
             values["arrived"] += 1
             values["timely"] += timely
             values["complete"] += complete
             values["credit"] += credit
             values["emitted_tokens"] += sum(r["output_tokens"] for r in rows)
+            if detailed:
+                values["weighted_tokens"] = values.get("weighted_tokens", 0) + work
+                breakdown = values.setdefault("outcomes", {})
+                bucket = breakdown.setdefault(reason, dict(roots=0, weighted_tokens=0))
+                bucket["roots"] += 1
+                bucket["weighted_tokens"] += work
     for values in totals.values():
+        if detailed:
+            total = values["weighted_tokens"]
+            values["leakage"] = 1 - values["credit"] / total if total else None
         values["credit_per_second"] = None if manifest["smoke"] else values["credit"] / window
         values["timely_rate"] = values["timely"] / values["arrived"]
     return dict(gate="PASS", manifest=manifest, metrics=dict(totals))
@@ -361,7 +474,7 @@ def recorded_requests(roots, start):
         keys.add(key)
         complete = root["status"] == "COMPLETE"
         end_limit = start["origin"] if key[0] == "warmup" else start["cutoff"]
-        need((key[0] == "main" and root["status"] == "CENSORED") or
+        need((key[0] == "main" and root["status"] in ("CENSORED", "TERMINATED")) or
              (complete and (key[0] == "main" or root["end"] <= end_limit) and
               len(root["stages"]) == len(root["topology"])),
              "invalid workflow completion")

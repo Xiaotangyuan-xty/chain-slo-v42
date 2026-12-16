@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import resource
@@ -18,10 +19,29 @@ from types import SimpleNamespace
 from urllib.request import urlopen
 
 
+def v3_options(args):
+    if args.v3 != "off" and args.mode != "ours_v0":
+        raise ValueError("--v3 requires --mode ours_v0")
+    if args.v3_interval <= 0 or not 0 < args.v3_threshold <= 1:
+        raise ValueError("v3 interval must be positive and threshold in (0, 1]")
+    if not math.isfinite(args.v3_margin) or args.v3_margin < 1:
+        raise ValueError("--v3-margin must be finite and >= 1")
+    return dict(mode=args.v3, interval=args.v3_interval, threshold=args.v3_threshold,
+                margin=args.v3_margin)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("native_v0", "ours_v0"), required=True)
     ap.add_argument("--ablation", choices=("full", "plus_a", "plus_ab", "plus_ac"), default="full")
+    ap.add_argument("--v3", choices=("off", "a", "b", "ab", "bc", "abc"), default="off",
+                    help="Throughput: a adaptive FIT, b decode recheck, c require a better waiting request")
+    ap.add_argument("--v3-interval", type=int, default=64, help="Generated tokens between checks")
+    ap.add_argument("--v3-threshold", type=float, default=0.45, help="Minimum continuation credit per weighted token")
+    ap.add_argument("--v3-margin", type=float, default=1.25, help="Minimum replacement/continuation work density ratio")
+    ap.add_argument("--domain-agnostic", action="store_true")
+    ap.add_argument("--urgency-lambda", type=float, default=0.0)
+    ap.add_argument("--urgency-delta-stages", type=float, default=1.0)
     ap.add_argument("--gpu-uuid", default=None, help="Single GPU UUID (legacy alias)")
     ap.add_argument("--gpu-uuids", default=None, help="Comma-separated ordered GPU UUIDs")
     ap.add_argument("--tp", type=int, default=1)
@@ -46,6 +66,7 @@ def main():
     ap.add_argument("--startup-timeout", type=float, default=600.0)
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
+    options = v3_options(args)
 
     sys.path.insert(0, str(args.harness_dir.resolve()))
     from launch_pair import idle, pids, wait_owned_release, wait_run
@@ -63,9 +84,21 @@ def main():
     if soft != resource.RLIM_INFINITY and soft < 65536:
         resource.setrlimit(resource.RLIMIT_NOFILE, (65536, hard))
 
+    jobs, _, manifest = load(args.study.resolve(), args.workload.resolve(), args.window, args.smoke)
+    if args.v3 != "off":
+        # The replay harness can come from a different checkout. Fail before
+        # launching the server if it cannot label requests or parse early stops.
+        from replay_http import EARLY_STOPS, build_payload
+        need({"early_stop_low_value", "early_stop_competition"}.issubset(EARLY_STOPS),
+             "incompatible v3 replay outcomes")
+        sample = next((stages for job, stages in jobs if job.get("request_type") == 1), None)
+        need(sample is not None, "v3 requires explicit Throughput requests")
+        payload = build_payload("check", "probe", sample, "probe", 0, 0, 1, request_type=1)
+        need(json.loads(payload["vllm_xargs"]["ours1"]).get("request_type") == 1,
+             "replay does not propagate request type")
+    del jobs
     out = args.out.resolve()
     out.mkdir(exist_ok=False)
-    _, _, manifest = load(args.study.resolve(), args.workload.resolve(), args.window, args.smoke)
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -127,7 +160,11 @@ def main():
     else:
         server_env.pop("V0_ADAPTER_QWEN3_MOE_FILE", None)
     server_env["PYTHONPATH"] = os.pathsep.join(py_paths)
+    server_env["V0_ADAPTER_V3"] = json.dumps(options, allow_nan=False)
     server_env["V0_ADAPTER_ABLATION"] = args.ablation
+    server_env["V0_ADAPTER_DOMAIN_AGNOSTIC"] = "1" if args.domain_agnostic else "0"
+    server_env["V0_ADAPTER_URGENCY_LAMBDA"] = str(args.urgency_lambda)
+    server_env["V0_ADAPTER_URGENCY_DELTA_STAGES"] = str(args.urgency_delta_stages)
 
     client_env = dict(env)
     client_env.pop("PYTHONPATH", None)
@@ -219,6 +256,15 @@ def main():
                 }[args.ablation]
                 need(
                     runtime.get("ablation") == args.ablation
+                    and runtime.get("v3") == options
+                    and runtime.get("adaptive_throughput") is ("a" in args.v3)
+                    and runtime.get("recheck_throughput") is ("b" in args.v3)
+                    and runtime.get("require_replacement") is ("c" in args.v3)
+                    and runtime.get("domain_agnostic") is bool(args.domain_agnostic)
+                    and runtime.get("fit_domain_agnostic") is bool(args.domain_agnostic)
+                    and abs(float(runtime.get("urgency_lambda", -1.0)) - float(args.urgency_lambda)) < 1e-9
+                    and abs(float(runtime.get("fit_urgency_lambda", -1.0)) - float(args.urgency_lambda)) < 1e-9
+                    and (float(runtime.get("fit_urgency_delta_units", 0.0)) > 0.0) is (args.urgency_lambda > 0.0 and args.urgency_delta_stages > 0.0)
                     and runtime.get("kv_bw_work_enabled") is exp_b
                     and runtime.get("kv_knee_cap_enabled") is exp_c
                     and (runtime.get("kv_bw_crossover") is not None) is exp_b

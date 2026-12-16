@@ -79,7 +79,7 @@ class ReplayTest(unittest.TestCase):
         }}).encode() + b"\0", 1.0)
         self.assertFalse(stream.finalize())
         self.assertEqual(row["policy_outcome"], "engine_abort")
-        self.assertNotIn("prompt_tokens", row)
+        self.assertEqual(row["prompt_tokens"], 3)
 
     def test_first_stage_wait_uses_last_sibling_and_retains_censored_roots(self):
         a = dict(phase="main", collection_id=1, topology=[3, 1], planned=11, deadline=20,

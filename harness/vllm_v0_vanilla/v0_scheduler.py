@@ -1,8 +1,7 @@
 """Vanilla vLLM V0 (0.6.3.post2) scheduler adapter reusing Ours v2 core policy."""
 
-from collections import OrderedDict, deque
+from collections import deque
 from dataclasses import replace
-import heapq
 import logging
 import math
 from pathlib import Path
@@ -14,7 +13,7 @@ from vllm.sequence import SequenceStatus
 from ours1.chain_forecast import StageForecaster
 from ours1.decode_clock import DecodeProgressClock
 from ours1.qwen3_moe_profile import active_mlp_params_per_layer, resident_mlp_params_per_layer
-from ours1.v1_policy import Member, Plan, RequestView, WorkflowPlanner
+from ours1.v1_policy import Member, Plan, RequestView, WorkflowPlanner, waiting_deadline
 
 
 logger = logging.getLogger(__name__)
@@ -23,7 +22,7 @@ SUCCESS_STATUSES = (
     SequenceStatus.FINISHED_LENGTH_CAPPED,
 )
 
-# In-process side tables (safe because V0 server runs with --disable-frontend-multiprocessing).
+# Engine-process side tables; the MP frontend forwards xargs over RPC.
 REQUEST_XARGS = {}
 SEQ_TARGET = {}
 
@@ -48,11 +47,20 @@ class V0ReplayScheduler(Scheduler):
         for seq in seq_group.get_seqs():
             SEQ_TARGET.pop(seq.seq_id, None)
 
+    def _free_finished_seq_group(self, seq_group):
+        # V0 also calls this directly if an async preemption victim finishes.
+        super()._free_finished_seq_group(seq_group)
+        if seq_group.is_finished():
+            self._on_finished(seq_group)
+
+    def _on_finished(self, sg):
+        self._clear_targets(sg)
+
     def free_finished_seq_groups(self):
-        finished = [sg for sg in self.running if sg.is_finished()] + list(self._async_stopped)
+        stopped = tuple(self._async_stopped)
         super().free_finished_seq_groups()
-        for sg in finished:
-            self._clear_targets(sg)
+        for sg in stopped:
+            self._on_finished(sg)
 
     def abort_seq_group(self, request_id):
         rids = {request_id} if isinstance(request_id, str) else set(request_id)
@@ -62,7 +70,7 @@ class V0ReplayScheduler(Scheduler):
             for sg in q
             if sg.request_id in rids
         ]
-        super().abort_seq_group(request_id)
+        super().abort_seq_group(rids)
         for sg in aborted:
             self._clear_targets(sg)
 
@@ -72,7 +80,11 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     _init_model_config = None
     _init_fit_path = None
+    _init_v3 = None
     _init_ablation = "full"
+    _init_domain_agnostic = False
+    _init_urgency_lambda = 0.0
+    _init_urgency_delta_stages = 1.0
 
     ABLATION_FLAGS = {
         "full": (True, True),
@@ -97,8 +109,22 @@ class V0ChainScheduler(V0ReplayScheduler):
             raise ValueError(f"Unsupported V0ChainScheduler ablation: {ablation}")
         enable_kv_bw_work, enable_kv_knee_cap = self.ABLATION_FLAGS[ablation]
         self.ablation = ablation
+        self.v3 = dict(mode="off", interval=64, threshold=0.45, margin=1.25)
+        self.v3.update(self._init_v3 or {})
+        mode = self.v3["mode"]
+        if mode not in ("off", "a", "b", "ab", "bc", "abc"):
+            raise ValueError("invalid v3 ablation: C requires B")
+        if (type(self.v3["interval"]) is not int or self.v3["interval"] <= 0
+                or not 0 < self.v3["threshold"] <= 1
+                or not math.isfinite(self.v3["margin"]) or self.v3["margin"] < 1):
+            raise ValueError("invalid v3 parameters")
+        self.recheck_throughput = "b" in mode
+        self.require_replacement = "c" in mode
         self.kv_bw_work_enabled = enable_kv_bw_work
         self.kv_knee_cap_enabled = enable_kv_knee_cap
+        self.domain_agnostic = bool(self._init_domain_agnostic)
+        self.urgency_lambda = max(0.0, float(self._init_urgency_lambda))
+        self.urgency_delta_stages = max(0.0, float(self._init_urgency_delta_stages))
 
         model_config = self._init_model_config
         derived_crossover, kv_parity_tokens, kv_bw_profile = self._derive_kv_bw_params(
@@ -120,10 +146,19 @@ class V0ChainScheduler(V0ReplayScheduler):
             include_future_critical=True,
             include_future_credit=True,
             kv_bw_crossover=self.kv_bw_crossover,
+            adaptive_throughput="a" in mode,
+            domain_agnostic=self.domain_agnostic,
+            urgency_lambda=self.urgency_lambda,
+            urgency_delta_stages=self.urgency_delta_stages,
         )
         if not fit.records:
             raise ValueError("Ours v2 V0 requires a nonempty frozen FIT bank")
+        if mode != "off" and not fit.fit_by_shape.get((1, (1,))):
+            raise ValueError("v3 requires singleton records in the frozen FIT bank")
         self.fit_sha256 = fit.fit_sha256
+        assert fit.domain_agnostic is self.domain_agnostic
+        assert math.isclose(fit.urgency_lambda, self.urgency_lambda, rel_tol=0.0, abs_tol=1e-9)
+        assert math.isclose(fit.urgency_delta_stages, self.urgency_delta_stages, rel_tol=0.0, abs_tol=1e-9)
 
         if enable_kv_bw_work:
             assert self.kv_bw_crossover is not None and self.kv_bw_crossover > 0
@@ -148,18 +183,15 @@ class V0ChainScheduler(V0ReplayScheduler):
         self._workflow_standby_filtered = False
         self._workflow_decode_sample = None
         self._workflow_decode_clock = DecodeProgressClock()
-        self._workflow_live_waiting = {}
-        self._workflow_ordinary_waiting = OrderedDict()
-        self._workflow_expiry_heap = []
-        self._workflow_all_sgs = {}
+        self.expired_groups = []
         self._workflow_dispatched = set()
         self._workflow_invalid_metadata = set()
 
         logger.info(
-            "Ours v2 V0 scheduler initialized: ablation=%s, kv_bw_work=%s, kv_knee_cap=%s, "
+            "Ours V0 scheduler initialized: ablation=%s, v3=%s, kv_bw_work=%s, kv_knee_cap=%s, "
             "fit_records=%d, kv_bw_crossover=%s, stage0_kv_cap_blocks=%s, gpu_blocks=%d, "
             "block_size=%d, slots=%d, fit_sha256=%s",
-            self.ablation,
+            self.ablation, self.v3,
             self.kv_bw_work_enabled,
             self.kv_knee_cap_enabled,
             fit.active_fit_record_count,
@@ -214,59 +246,171 @@ class V0ChainScheduler(V0ReplayScheduler):
         kv_parity_tokens = float(weight_bytes) / float(kv_bytes_per_tok)
         return kv_parity_tokens / float(batch), kv_parity_tokens, profile
 
-    def _index_waiting_sg(self, sg, *, now=None, prepend=False):
-        rid = sg.request_id
-        entry = self.workflow_planner.bindings.get(rid)
-        if entry is None:
-            self._workflow_ordinary_waiting[rid] = sg
-            if prepend:
-                self._workflow_ordinary_waiting.move_to_end(rid, last=False)
-            return
-        _, chain = entry
-        stamp = time.monotonic() if now is None else now
-        if not chain.failed and chain.deadline > stamp:
-            self._workflow_live_waiting[rid] = sg
-            heapq.heappush(self._workflow_expiry_heap, (chain.deadline, rid))
+    def _expired(self, sg, member, chain, now):
+        if chain.failed or chain.deadline <= now:
+            return True
+        if member.ttft_slo_s is None:
+            return False
+        generated = _primary_seq(sg).get_output_len()
+        if not generated:
+            return waiting_deadline(member, chain) <= now
+        # V0 sets first_token_time in the output processor, in Unix seconds.
+        # With async output, the first sample may be appended one step earlier.
+        first = sg.metrics.first_token_time
+        if first is not None and member.ttft_deadline_unix_s is not None:
+            return first > member.ttft_deadline_unix_s
+        return (self.use_async_output_proc and generated == 1 and first is None
+                and waiting_deadline(member, chain) <= now)
 
-    def _drop_indexed_waiting(self, rid):
-        self._workflow_live_waiting.pop(rid, None)
-        self._workflow_ordinary_waiting.pop(rid, None)
+    def _flush_running(self, sg):
+        """Resolve a pending final token before making any irreversible decision."""
+        if self.use_async_output_proc:
+            self.output_proc_callback(request_id=sg.request_id)
+        if sg.request_id not in self.workflow_planner.bindings:
+            return False  # The MP callback processed a cancellation.
+        if sg.is_finished():
+            self.free_finished_seq_groups()
+            return False
+        return True
 
-    def _active_waiting_snapshot(self, now, running_ids):
-        heap = self._workflow_expiry_heap
-        bindings = self.workflow_planner.bindings
-        live = self._workflow_live_waiting
-        while heap and heap[0][0] <= now:
-            _, rid = heapq.heappop(heap)
-            if rid in live:
-                entry = bindings.get(rid)
-                if entry is None or entry[1].failed or entry[1].deadline <= now:
-                    live.pop(rid, None)
-        active = []
-        all_sgs = self._workflow_all_sgs
-        if self._workflow_ordinary_waiting:
-            stale = []
-            for rid, sg in self._workflow_ordinary_waiting.items():
-                if all_sgs.get(rid) is not sg or sg.is_finished() or rid in running_ids:
-                    stale.append(rid)
-                else:
-                    active.append(sg)
-            for rid in stale:
-                self._workflow_ordinary_waiting.pop(rid, None)
+    def _terminate(self, groups):
+        # Native abort removes physical queue entries and releases KV. It
+        # normally comes from a disconnected client, so emit a terminal
+        # receipt separately for these still-connected replay requests.
+        live = [rid for rid in groups if rid in self.workflow_planner.bindings]
         if live:
-            stale = []
-            for rid, sg in live.items():
+            self.abort_seq_group(live)
+            self.expired_groups.extend(groups[rid] for rid in live)
+
+    def _expire_requests(self, now):
+        """Retire hard deadlines before native scheduling, including chunked prefill."""
+        bindings = self.workflow_planner.bindings
+        if not bindings:
+            return
+        expired = {}
+        # The async callback can process MP input (including cancellations).
+        for state, queue in (("running", self.running), ("swapped", self.swapped), ("waiting", self.waiting)):
+            for sg in tuple(queue):
+                rid = sg.request_id
                 entry = bindings.get(rid)
-                if (
-                    entry is None or entry[1].failed or entry[1].deadline <= now
-                    or all_sgs.get(rid) is not sg or sg.is_finished() or rid in running_ids
-                ):
-                    stale.append(rid)
-                else:
-                    active.append(sg)
-            for rid in stale:
-                live.pop(rid, None)
-        return active, tuple(sg.request_id for sg in active)
+                if entry is None:
+                    continue
+                member, chain = entry
+                seq = _primary_seq(sg)
+                if not self._expired(sg, member, chain, now):
+                    continue
+                if state == "running":
+                    if not self._flush_running(sg) or not self._expired(sg, member, chain, now):
+                        continue
+                started = rid in self._workflow_dispatched or state != "waiting"
+                reason = "expired_running" if started else "expired_waiting"
+                # An unstarted request owns a prompt but has computed none of it.
+                computed = seq.data.get_num_computed_tokens()
+                prefill = seq.get_prompt_len() if seq.get_output_len() else min(computed, seq.get_prompt_len())
+                expired[rid] = (sg, reason, prefill)
+        if expired:
+            self._terminate(expired)
+
+    def _stage0_capacity(self, physical, reserved):
+        if self._workflow_stage0_kv_cap_blocks is None:
+            return physical
+        return min(physical, max(0, self._workflow_stage0_kv_cap_blocks - reserved))
+
+    def _better_waiter(self, victim, density, now, seconds):
+        """Require a fresh singleton that actually needs the released slot or KV."""
+        if not self.waiting or self.swapped:
+            return None
+        planner = self.workflow_planner
+        slots = self.max_num_active_reqs - len(self.running)
+        for cid in planner._active_handoffs:
+            chain = planner.chains.get(cid)
+            if chain and chain.handoff and chain.handoff[1] > now:
+                stage = chain.handoff[0]
+                slots -= min(chain.contract.widths[stage - 1:stage + 1])
+        if slots < 0:
+            return None
+
+        # Use the same lookahead reservations and hardware knee as admission.
+        free = self.block_manager.get_num_free_gpu_blocks()
+        reserved = growth = 0
+        released = victim_growth = 0
+        for sg in self.running:
+            alloc, extra = self._workflow_kv_alloc_and_growth(sg, self._workflow_view(sg))
+            if sg is victim:
+                released = alloc
+                victim_growth = extra
+            else:
+                reserved += alloc + extra
+                growth += extra
+        if not released:
+            return None  # Unknown allocation cannot justify a speculative abort.
+        before = self._stage0_capacity(max(0, free - growth - victim_growth),
+                                       reserved + released + victim_growth)
+        after = self._stage0_capacity(max(0, free + released - growth), reserved)
+        for sg in self.waiting:
+            entry = planner.bindings.get(sg.request_id)
+            if not entry or sg.is_finished():
+                continue
+            member, chain = entry
+            if member.request_type not in (0, 1) or chain.failed or chain.deadline <= now:
+                continue
+            view = self._workflow_view(sg)
+            if view.generated or not planner.latency_fits(member, chain, view, now, seconds):
+                continue
+            need = planner.lookahead_blocks(view, self.block_size)
+            if need > after or (slots > 0 and need <= before):
+                continue
+            goal = planner._estimate_goal(member.chain_id, member, chain, [view], now, seconds)
+            if not planner._is_feasible(0, goal["probability"]) or not goal["remaining_work"]:
+                continue
+            candidate = goal["expected_credited_tokens"] / goal["remaining_work"]
+            if candidate > self.v3["margin"] * density:
+                return candidate
+        return None
+
+    def _recheck_running(self, now):
+        """At most one early stop per step, followed by fresh admission."""
+        planner = self.workflow_planner
+        seconds = self._workflow_decode_clock.estimate()
+        options = []
+        for sg in self.running:
+            entry = planner.bindings.get(sg.request_id)
+            if not entry or entry[0].request_type != 1 or sg.is_finished() or sg.is_prefill():
+                continue
+            member, chain = entry
+            checkpoint = _primary_seq(sg).get_output_len() // self.v3["interval"]
+            if checkpoint <= chain.last_recheck:
+                continue
+            chain.last_recheck = checkpoint
+            view = self._workflow_view(sg)
+            estimate = planner.forecaster.continuation(
+                member.domain, view, chain.deadline - now, seconds, chain.neighbor_cache)
+            if estimate and estimate.credit_per_weighted_token < self.v3["threshold"]:
+                options.append((estimate, sg, chain))
+        for estimate, sg, chain in sorted(options, key=lambda row: row[0].credit_per_work):
+            alternative = None
+            if self.require_replacement:
+                alternative = self._better_waiter(sg, estimate.credit_per_work, time.monotonic(), seconds)
+                if alternative is None:
+                    continue
+            if not self._flush_running(sg):
+                return True  # Finished or cancelled; the slot is already available.
+            reason = "early_stop_competition" if self.require_replacement else "early_stop_low_value"
+            if chain.deadline <= time.monotonic():
+                reason = "expired_running"
+            # This records the admission opportunity. The fresh plan below
+            # still arbitrates all cohorts, including workflow successors.
+            seq = _primary_seq(sg)
+            logger.info(
+                "v3 stop chain=%s reason=%s generated=%d survivors=%d p_finish=%.4f "
+                "credit_per_weighted_token=%.4f credit_per_work=%.4f alternative=%s",
+                chain.contract.chain_id, reason, seq.get_output_len(), estimate.donors,
+                estimate.probability, estimate.credit_per_weighted_token, estimate.credit_per_work,
+                alternative,
+            )
+            self._terminate({sg.request_id: (sg, reason, seq.get_prompt_len())})
+            return True
+        return False
 
     @staticmethod
     def _workflow_view(sg):
@@ -309,17 +453,12 @@ class V0ChainScheduler(V0ReplayScheduler):
                 if err not in self._workflow_invalid_metadata:
                     self._workflow_invalid_metadata.add(err)
                     logger.warning("Ignoring invalid Ours1 metadata: %s", err)
-        self._workflow_all_sgs[seq_group.request_id] = seq_group
         super().add_seq_group(seq_group)
-        self._index_waiting_sg(seq_group, now=now, prepend=False)
 
     def _retire_seq_group(self, sg, *, aborted=False):
         rid = sg.request_id
-        self._drop_indexed_waiting(rid)
-        self._workflow_all_sgs.pop(rid, None)
         self._workflow_dispatched.discard(rid)
         seq = _primary_seq(sg)
-        entry = self.workflow_planner.bindings.get(rid)
         if seq is not None:
             succeeded = (not aborted) and (seq.status in SUCCESS_STATUSES)
             self.workflow_planner.finish(
@@ -329,15 +468,10 @@ class V0ChainScheduler(V0ReplayScheduler):
                 generated=seq.get_output_len(),
                 now=time.monotonic(),
             )
-        if entry is not None and entry[1].failed:
-            for sibling_rid in entry[1].active.values():
-                self._workflow_live_waiting.pop(sibling_rid, None)
 
-    def free_finished_seq_groups(self):
-        finished = [sg for sg in self.running if sg.is_finished()] + list(self._async_stopped)
-        super().free_finished_seq_groups()
-        for sg in finished:
-            self._retire_seq_group(sg, aborted=False)
+    def _on_finished(self, sg):
+        super()._on_finished(sg)
+        self._retire_seq_group(sg)
 
     def abort_seq_group(self, request_id):
         rids = {request_id} if isinstance(request_id, str) else set(request_id)
@@ -347,60 +481,44 @@ class V0ChainScheduler(V0ReplayScheduler):
             for sg in q
             if sg.request_id in rids
         ]
-        super().abort_seq_group(request_id)
+        super().abort_seq_group(rids)
         for sg in aborted:
             self._retire_seq_group(sg, aborted=True)
 
-    def _schedule_hidden_waiting(self):
+    def _schedule_visible_waiting(self, visible, token_seconds):
+        # Consult only the physical waiting queue. Cached plans cannot revive
+        # a retired request, or expose every hidden group via drain_all.
         saved = self.waiting
-        self.waiting = deque()
-        try:
-            return super().schedule()
-        finally:
-            inserted, self.waiting = self.waiting, saved
-            for sg in reversed(inserted):
-                self.waiting.appendleft(sg)
-                self._index_waiting_sg(sg, prepend=True)
-
-    def _schedule_visible_waiting(self):
-        plan = self._workflow_plan
-        if plan.drain_all:
-            out = super().schedule()
-            for ssg in out[1].scheduled_seq_groups:
-                self._drop_indexed_waiting(ssg.seq_group.request_id)
-            return out
-        visible = plan.visible
-        if not visible:
-            return self._schedule_hidden_waiting()
-        visible_sgs = []
-        live = self._workflow_live_waiting
-        ordinary = self._workflow_ordinary_waiting
-        all_sgs = self._workflow_all_sgs
+        waiting = {sg.request_id: sg for sg in saved}
+        admitted = {}
+        now = time.monotonic()
         for rid in visible:
-            sg = live.get(rid) or ordinary.get(rid) or all_sgs.get(rid)
-            if sg is not None and not sg.is_finished():
-                visible_sgs.append(sg)
-        if not visible_sgs:
-            return self._schedule_hidden_waiting()
-        visible_set = {sg.request_id for sg in visible_sgs}
-        saved = self.waiting
-        self.waiting = deque(visible_sgs)
+            sg = waiting.get(rid)
+            if sg is None or sg.is_finished():
+                continue
+            entry = self.workflow_planner.bindings.get(rid)
+            if entry is not None:
+                member, chain = entry
+                if chain.failed or chain.deadline <= now:
+                    continue
+                if member.ttft_slo_s is not None and not self.workflow_planner.latency_fits(
+                    member, chain, self._workflow_view(sg), now, token_seconds
+                ):
+                    continue
+            admitted[rid] = sg
+        self.waiting = deque(admitted.values())
         try:
             return super().schedule()
         finally:
             cur, self.waiting = self.waiting, saved
             remaining = {sg.request_id for sg in cur}
-            inserted = [sg for sg in cur if sg.request_id not in visible_set]
-            for sg in visible_sgs:
-                if sg.request_id not in remaining:
-                    try:
-                        saved.remove(sg)
-                    except ValueError:
-                        pass
-                    self._drop_indexed_waiting(sg.request_id)
-            for sg in reversed(inserted):
-                saved.appendleft(sg)
-                self._index_waiting_sg(sg, prepend=True)
+            for rid, sg in admitted.items():
+                if rid not in remaining:
+                    saved.remove(sg)
+            # Native preemption can insert new recompute requests at the front.
+            for sg in reversed(cur):
+                if sg.request_id not in admitted:
+                    saved.appendleft(sg)
 
     def schedule(self):
         step_start = time.monotonic()
@@ -417,6 +535,8 @@ class V0ChainScheduler(V0ReplayScheduler):
             )
             self._workflow_decode_clock.observe(elapsed, len(prev_ready), progressed)
 
+        self._expire_requests(step_start)
+        replan = self.recheck_throughput and self._recheck_running(step_start)
         running = tuple(self.running)
         running_ids = {sg.request_id for sg in running}
         decode = tuple(
@@ -429,15 +549,13 @@ class V0ChainScheduler(V0ReplayScheduler):
 
         if not planned_waiting:
             out = super().schedule()
-            if self._workflow_ordinary_waiting:
-                for ssg in out[1].scheduled_seq_groups:
-                    self._drop_indexed_waiting(ssg.seq_group.request_id)
         elif slots == 0:
             self._workflow_plan = Plan(())
-            out = self._schedule_hidden_waiting()
+            out = self._schedule_visible_waiting((), self._workflow_decode_clock.estimate())
         else:
-            now = step_start
-            active_waiting, active_ids = self._active_waiting_snapshot(now, running_ids)
+            now = time.monotonic() if replan else step_start
+            active_waiting = tuple(self.waiting)
+            active_ids = tuple(sg.request_id for sg in active_waiting)
             native_free = self.block_manager.get_num_free_gpu_blocks()
             seconds = self._workflow_decode_clock.estimate()
             signature = (active_ids, tuple(sg.request_id for sg in running),
@@ -449,6 +567,20 @@ class V0ChainScheduler(V0ReplayScheduler):
                 self._workflow_last_planned_waiting is None
                 or not set(active_ids).issubset(self._workflow_last_planned_waiting)
             )
+            has_unplanned_latency = False
+            if has_unplanned_arrival:
+                prev_wait = self._workflow_last_planned_waiting or frozenset()
+                bindings = self.workflow_planner.bindings
+                for rid in active_ids:
+                    if rid not in prev_wait:
+                        ent = bindings.get(rid)
+                        if ent is not None and ent[0].ttft_slo_s is not None:
+                            has_unplanned_latency = True
+                            break
+            latency_cooldown_ready = (
+                has_unplanned_latency
+                and self.current_step - self._workflow_last_plan_step >= 3
+            )
             kv_trigger = (
                 self._workflow_plan.kv_deferred and native_free > self._workflow_native_free
             )
@@ -459,10 +591,11 @@ class V0ChainScheduler(V0ReplayScheduler):
             )
             fit_retry = cooldown_ready and self._workflow_plan.fit_deferred
             need_plan = (
-                signature != self._workflow_signature
+                replan or signature != self._workflow_signature
                 or now >= self._workflow_plan.refresh_at
                 or kv_trigger
                 or fit_retry
+                or latency_cooldown_ready
             )
             if need_plan:
                 active_set = set(active_ids)
@@ -473,10 +606,11 @@ class V0ChainScheduler(V0ReplayScheduler):
                 empty_trigger = not running
                 time_trigger = now >= self._workflow_plan.refresh_at
                 allow_fit = (
-                    empty_trigger
+                    replan or empty_trigger
                     or (kv_trigger and (cooldown_ready or not self.workflow_planner.standby))
                     or time_trigger
                     or fit_retry
+                    or latency_cooldown_ready
                     or (has_unplanned_arrival and cooldown_ready)
                     or standby_exhausted
                     or (not self.workflow_planner.standby and cooldown_ready)
@@ -500,11 +634,11 @@ class V0ChainScheduler(V0ReplayScheduler):
                         growth += gr
                     phys_free = max(0, native_free - growth)
                     stage0_free = (
-                        min(phys_free, max(0, self._workflow_stage0_kv_cap_blocks - running_reserved))
+                        self._stage0_capacity(phys_free, running_reserved)
                         if self._workflow_stage0_kv_cap_blocks is not None
                         else None
                     )
-                    reuse_standby = (not has_unplanned_arrival) or (not allow_fit)
+                    reuse_standby = not replan and (not has_unplanned_arrival or not allow_fit)
                     self._workflow_plan = self.workflow_planner.plan(
                         [self._workflow_view(sg) for sg in active_waiting],
                         running_views, slots=slots, free_blocks=phys_free,
@@ -527,7 +661,7 @@ class V0ChainScheduler(V0ReplayScheduler):
                             self._workflow_last_planned_waiting = (
                                 self._workflow_last_planned_waiting | admitted_now
                             )
-            out = self._schedule_visible_waiting()
+            out = self._schedule_visible_waiting(self._workflow_plan.visible, seconds)
 
         scheduler_outputs = out[1]
         min_decode_batch = min(4, self.max_num_active_reqs)

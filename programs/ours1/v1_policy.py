@@ -61,6 +61,10 @@ class Member:
     member: int
     deadline_unix_s: float
     generation_caps: tuple[int, ...] = ()
+    ttft_slo_s: float | None = None
+    tbt_slo_s: float | None = None
+    ttft_deadline_unix_s: float | None = None
+    request_type: int | None = None
 
     @classmethod
     def parse(cls, value):
@@ -79,6 +83,8 @@ class Member:
         member = value.get("member")
         deadline = value.get("deadline_unix_s")
         caps = value.get("generation_caps", ())
+        ttft_slo = value.get("ttft_slo_s")
+        tbt_slo = value.get("tbt_slo_s")
         if not isinstance(chain_id, str) or not 0 < len(chain_id) <= 256:
             raise ValueError("chain_id must be a nonempty string")
         if not isinstance(domain, str) or not 0 < len(domain) <= 128:
@@ -99,7 +105,34 @@ class Member:
             ))
         ):
             raise ValueError("generation_caps must contain one positive cap per stage")
-        return cls(chain_id, domain, tuple(widths), stage, member, float(deadline), tuple(caps))
+        request_type = value.get("request_type")
+        if request_type is not None:
+            if type(request_type) is not int or request_type not in (0, 1, 2):
+                raise ValueError("invalid request_type")
+            if request_type != 2 and tuple(widths) != (1,):
+                raise ValueError("single requests require a singleton topology")
+            if (request_type == 0) != (ttft_slo is not None):
+                raise ValueError("request type and latency contract disagree")
+        first_deadline = value.get("ttft_deadline_unix_s")
+        if (ttft_slo is None) != (tbt_slo is None):
+            raise ValueError("latency requires both TTFT and TBT")
+        if first_deadline is not None and (
+            ttft_slo is None or type(first_deadline) not in (int, float)
+            or not 0 < first_deadline <= deadline
+        ):
+            raise ValueError("invalid absolute first-token deadline")
+        if ttft_slo is not None:
+            if type(ttft_slo) not in (int, float) or not (math.isfinite(ttft_slo) and ttft_slo > 0):
+                raise ValueError("ttft_slo_s must be a positive finite number")
+            ttft_slo = float(ttft_slo)
+        if tbt_slo is not None:
+            if type(tbt_slo) not in (int, float) or not (math.isfinite(tbt_slo) and tbt_slo > 0):
+                raise ValueError("tbt_slo_s must be a positive finite number")
+            tbt_slo = float(tbt_slo)
+        return cls(
+            chain_id, domain, tuple(widths), stage, member, float(deadline),
+            tuple(caps), ttft_slo, tbt_slo, first_deadline, request_type,
+        )
 
 
 @dataclass
@@ -113,6 +146,14 @@ class _Chain:
     admitted_score: float | None = None
     handoff: tuple[int, float] | None = None
     stage_arrived_at: float = 0.0
+    last_recheck: int = 0
+
+
+def waiting_deadline(member: Member, chain: _Chain, generated: int = 0) -> float:
+    """Monotonic deadline by which a waiting cohort must start executing."""
+    if not generated and member.ttft_slo_s is not None and member.stage == 0:
+        return min(chain.deadline, chain.stage_arrived_at + member.ttft_slo_s)
+    return chain.deadline
 
 
 @dataclass(frozen=True)
@@ -237,8 +278,8 @@ class WorkflowPlanner:
             chain = _Chain(member, now + (member.deadline_unix_s - wall_now))
         spec = chain.contract
         if (
-            member.domain, member.widths, member.deadline_unix_s, member.generation_caps
-        ) != (spec.domain, spec.widths, spec.deadline_unix_s, spec.generation_caps):
+            member.domain, member.widths, member.deadline_unix_s, member.generation_caps, member.request_type
+        ) != (spec.domain, spec.widths, spec.deadline_unix_s, spec.generation_caps, spec.request_type):
             raise ValueError("inconsistent metadata in one chain")
         if chain.failed:
             raise ValueError("cannot continue an aborted chain")
@@ -251,6 +292,9 @@ class WorkflowPlanner:
             raise ValueError("duplicate member in one stage")
         chain.active[slot] = request_id
         chain.stage_arrived_at = now
+        if member.ttft_deadline_unix_s is not None:
+            # Same planned arrival as replay scoring, converted once to monotonic time.
+            chain.stage_arrived_at += (member.ttft_deadline_unix_s - wall_now) - member.ttft_slo_s
         self.chains[member.chain_id] = chain
         self.bindings[request_id] = (member, chain)
         self.epoch += 1
@@ -327,7 +371,7 @@ class WorkflowPlanner:
             entry = self.bindings.get(r.request_id)
             if entry is not None:
                 member, chain = entry
-                if not chain.failed and chain.deadline > now:
+                if not chain.failed and waiting_deadline(member, chain, r.generated) > now:
                     waiting_by_chain[(member.chain_id, member.stage)] += 1
         if not waiting_by_chain:
             return False
@@ -358,10 +402,13 @@ class WorkflowPlanner:
                       block_size, horizon=self.kv_horizon)
 
     def _estimate_goal(self, cid, member, chain, requests, now, token_seconds):
+        arrival = min(r.arrival for r in requests)
         meta = dict(
-            chain_domain=member.domain, stages=len(member.widths),
+            request_type=member.request_type, chain_domain=member.domain, stages=len(member.widths),
             widths=member.widths, observed=chain.observed,
             neighbor_cache=chain.neighbor_cache, generation_caps=member.generation_caps,
+            ttft_slo_s=member.ttft_slo_s, tbt_slo_s=member.tbt_slo_s,
+            elapsed_s=max(0.0, now - chain.stage_arrived_at),
         )
         views = [
             r.forecast_view(self.bindings[r.request_id][0].member,
@@ -376,7 +423,7 @@ class WorkflowPlanner:
             estimate = dict(estimate, expected_credited_tokens=estimate["probability"],
                             score=estimate["probability"] / estimate["remaining_work"])
         return dict(**estimate, chain=cid, stage=member.stage, deadline=chain.deadline,
-                    arrival=min(r.arrival for r in requests), members=views)
+                    arrival=arrival, members=views)
 
     def propose_displacement(self, waiting, running, *, native_blocks, free_blocks,
                              block_size, now, token_seconds, slots=0, maximum=3,
@@ -398,7 +445,7 @@ class WorkflowPlanner:
             entry = self.bindings.get(r.request_id)
             if entry is not None:
                 member, chain = entry
-                if not chain.failed and chain.deadline > now:
+                if not chain.failed and waiting_deadline(member, chain, r.generated) > now:
                     pending[member.chain_id].append(r)
         if not pending:
             return None
@@ -450,7 +497,7 @@ class WorkflowPlanner:
             if cid in active:
                 continue
             member, chain = self.bindings[siblings[0].request_id]
-            if (chain.failed or chain.deadline <= now or
+            if (chain.failed or waiting_deadline(member, chain, siblings[0].generated) <= now or
                 len(siblings) + len(chain.observed.get(member.stage, ())) != member.widths[member.stage]):
                 continue
             needed = sum(self.lookahead_blocks(r, block_size) for r in siblings)
@@ -508,12 +555,23 @@ class WorkflowPlanner:
                 return best
         return best
 
-    @staticmethod
-    def _cached_fits(previous, candidate, now, token_seconds):
+    def latency_fits(self, member, chain, request, now, token_seconds):
+        if member.ttft_slo_s is None:
+            return True
+        if token_seconds > member.tbt_slo_s:
+            return False
+        if request.generated:
+            return True
+        remaining = max(0, request.prompt - request.computed)
+        first = self.forecaster.first_token_seconds(remaining, token_seconds)
+        return now + first <= waiting_deadline(member, chain)
+
+    def _cached_fits(self, previous, candidate, now, token_seconds):
         _, member, chain, siblings, _ = candidate
         return (
             not chain.failed and chain.deadline > now and member.stage == previous.stage
             and {r.request_id for r in siblings} == set(previous.members)
+            and all(self.latency_fits(member, chain, r, now, token_seconds) for r in siblings)
             and (previous.minimum is None or
                  previous.minimum * token_seconds / previous.token_seconds <= chain.deadline - now)
         )
@@ -594,10 +652,14 @@ class WorkflowPlanner:
                 ordinary.append(r)
             else:
                 member, chain = entry
-                if chain.failed or chain.deadline <= now:
+                w_deadline = waiting_deadline(member, chain, r.generated)
+                if chain.failed or w_deadline <= now:
                     late.append(r)
+                elif not self.latency_fits(member, chain, r, now, token_seconds):
+                    # Neither idle best-effort nor cached admission may bypass TTFT.
+                    refresh_at = min(refresh_at, w_deadline, now + token_seconds)
                 else:
-                    refresh_at = min(refresh_at, chain.deadline)
+                    refresh_at = min(refresh_at, w_deadline)
                     waiting_by_chain[member.chain_id].append(r)
         has_live_running = False
         for r in running:
@@ -626,8 +688,13 @@ class WorkflowPlanner:
             self._end_wide_hold(now)
             self._wide_candidates = ()
             if not handoffs and not has_live_running:
-                # True drain: no unexpired workflow anywhere in the system.
-                return Plan(tuple(r.request_id for r in waiting), refresh_at, drain_all=True)
+                # Preserve the V1 late-only workflow drain, never expose
+                # stale latency requests or other hidden work with ordinary traffic.
+                if late and len(late) == len(waiting) and all(
+                    self.bindings[r.request_id][0].ttft_slo_s is None for r in late
+                ):
+                    return Plan(tuple(r.request_id for r in late), refresh_at, drain_all=True)
+                return Plan(tuple(r.request_id for r in ordinary), refresh_at)
             visible = [r.request_id for r in ordinary]
             rem_slots = max(0, slots - len(ordinary))
             held = self._handoff_slots(handoffs, rem_slots)
