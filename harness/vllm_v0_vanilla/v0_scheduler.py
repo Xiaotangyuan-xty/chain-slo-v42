@@ -85,6 +85,7 @@ class V0ChainScheduler(V0ReplayScheduler):
     _init_domain_agnostic = False
     _init_urgency_lambda = 0.0
     _init_urgency_delta_stages = 1.0
+    _init_kv_knee_cap_ratio = 0.5
 
     ABLATION_FLAGS = {
         "full": (True, True),
@@ -125,6 +126,10 @@ class V0ChainScheduler(V0ReplayScheduler):
         self.domain_agnostic = bool(self._init_domain_agnostic)
         self.urgency_lambda = max(0.0, float(self._init_urgency_lambda))
         self.urgency_delta_stages = max(0.0, float(self._init_urgency_delta_stages))
+        kv_cap_ratio = float(self._init_kv_knee_cap_ratio)
+        if not math.isfinite(kv_cap_ratio) or kv_cap_ratio <= 0.0:
+            raise ValueError(f"kv_knee_cap_ratio must be positive finite, got {kv_cap_ratio}")
+        self.kv_knee_cap_ratio = kv_cap_ratio
 
         model_config = self._init_model_config
         derived_crossover, kv_parity_tokens, kv_bw_profile = self._derive_kv_bw_params(
@@ -134,7 +139,7 @@ class V0ChainScheduler(V0ReplayScheduler):
         self.kv_bw_profile = kv_bw_profile
         self.kv_bw_crossover = derived_crossover if enable_kv_bw_work else None
         self._workflow_stage0_kv_cap_blocks = (
-            max(1, int(kv_parity_tokens / (2.0 * self.block_size)))
+            max(1, int(kv_parity_tokens * self.kv_knee_cap_ratio / float(self.block_size)))
             if enable_kv_knee_cap and kv_parity_tokens is not None
             else None
         )

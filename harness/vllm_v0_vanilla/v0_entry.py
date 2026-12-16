@@ -154,6 +154,9 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
             V0ChainScheduler._init_urgency_delta_stages = float(
                 os.environ.get("V0_ADAPTER_URGENCY_DELTA_STAGES", "1.0")
             )
+            V0ChainScheduler._init_kv_knee_cap_ratio = float(
+                os.environ.get("V0_ADAPTER_KV_KNEE_CAP_RATIO", "0.5")
+            )
             llm_engine.Scheduler = V0ChainScheduler
         else:
             llm_engine.Scheduler = V0ReplayScheduler
@@ -225,6 +228,7 @@ def _install_engine_hooks(mode, receipt_path, gpu_uuids_csv, expected_vllm_root,
                 fit_urgency_delta_units=float(sched.workflow_planner.forecaster.urgency_delta_units),
                 kv_bw_work_enabled=bool(sched.kv_bw_work_enabled),
                 kv_knee_cap_enabled=bool(sched.kv_knee_cap_enabled),
+                kv_knee_cap_ratio=float(sched.kv_knee_cap_ratio),
                 kv_bw_profile=sched.kv_bw_profile,
                 kv_bw_crossover=sched.kv_bw_crossover,
                 fit_kv_bw_crossover=sched.workflow_planner.forecaster.kv_bw_crossover,

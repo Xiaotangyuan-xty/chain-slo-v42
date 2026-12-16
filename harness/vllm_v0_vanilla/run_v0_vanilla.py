@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--domain-agnostic", action="store_true")
     ap.add_argument("--urgency-lambda", type=float, default=0.0)
     ap.add_argument("--urgency-delta-stages", type=float, default=1.0)
+    ap.add_argument("--kv-knee-cap-ratio", type=float, default=0.5,
+                    help="Stage-0 active-KV cap as a fraction of kv_parity_tokens (default: 0.5)")
     ap.add_argument("--gpu-uuid", default=None, help="Single GPU UUID (legacy alias)")
     ap.add_argument("--gpu-uuids", default=None, help="Comma-separated ordered GPU UUIDs")
     ap.add_argument("--tp", type=int, default=1)
@@ -165,6 +167,7 @@ def main():
     server_env["V0_ADAPTER_DOMAIN_AGNOSTIC"] = "1" if args.domain_agnostic else "0"
     server_env["V0_ADAPTER_URGENCY_LAMBDA"] = str(args.urgency_lambda)
     server_env["V0_ADAPTER_URGENCY_DELTA_STAGES"] = str(args.urgency_delta_stages)
+    server_env["V0_ADAPTER_KV_KNEE_CAP_RATIO"] = str(args.kv_knee_cap_ratio)
 
     client_env = dict(env)
     client_env.pop("PYTHONPATH", None)
