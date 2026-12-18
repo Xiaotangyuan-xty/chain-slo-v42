@@ -1,4 +1,4 @@
-"""Run JITServe artifact baseline policies (autellix / ltr) on TP=1/2/4 (with optional Qwen3 HF overlay)."""
+"""Run JITServe artifact policies (ours / autellix / ltr) on TP=1/2/4 (with optional Qwen3 HF overlay)."""
 
 import ast
 from contextvars import ContextVar
@@ -16,6 +16,7 @@ EXPECTED_POLICY_CLS = {
     "ltr": "SJFPolicy",
     "autellix": "LASPolicy",
     "jitserve": "SLOPolicy",
+    "ours": "FCFSPolicy",
 }
 
 
@@ -79,7 +80,11 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
         if n == target:
             seq.status = SequenceStatus.FINISHED_LENGTH_CAPPED
 
-    StopChecker.maybe_stop_sequence = stop
+    if policy_name == "ours":
+        from ours_jitserve import install_ours
+        install_ours(server, repo)
+    else:
+        StopChecker.maybe_stop_sequence = stop
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 
@@ -95,12 +100,16 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
                 if prompt_receipt is None:
                     raw = json.dumps(output.prompt_token_ids, separators=(",", ":")).encode()
                     prompt_receipt = (len(output.prompt_token_ids), hashlib.sha256(raw).hexdigest())
-                current.set({
+                receipt = {
                     "prompt_tokens": prompt_receipt[0],
                     "prompt_sha256": prompt_receipt[1],
                     "output_tokens": len(item.token_ids),
                     "reason": item.finish_reason,
-                })
+                }
+                if policy_name == "ours" and hasattr(output, "computed_prompt_tokens"):
+                    receipt.update(policy_outcome=item.stop_reason,
+                                   computed_prompt_tokens=output.computed_prompt_tokens)
+                current.set(receipt)
                 yield output
         finally:
             current.set(None)
@@ -130,6 +139,11 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
             if policy_name == "jitserve"
             else "vllm.core.scheduler.Scheduler"
         )
+        extra = {}
+        if policy_name == "ours":
+            from ours_jitserve import verify_ours
+            expected_sched = "ours_jitserve.ArtifactChainScheduler"
+            extra = verify_ours(server, sched_obj, StopChecker, original_stop)
         assert sched_cls == expected_sched, f"unexpected scheduler {sched_cls} (expected {expected_sched})"
         policy_obj = getattr(sched_obj, "policy", None)
         policy_cls = type(policy_obj).__name__ if policy_obj is not None else "None"
@@ -153,6 +167,7 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
         receipt_path.write_text(json.dumps({
             "gate": "PASS",
             "arm": policy_name,
+            **extra,
             "gpu_uuid": gpu_uuids[0],
             "gpu_uuids": list(gpu_uuids),
             "tensor_parallel_size": int(parallel.tensor_parallel_size),

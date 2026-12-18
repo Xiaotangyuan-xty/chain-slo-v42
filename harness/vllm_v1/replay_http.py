@@ -188,6 +188,9 @@ class Stream:
         self.row["prompt_token_sha256"] = sha(json.dumps(self.prompt, separators=(",", ":")).encode())
 
 
+ANEW_POLICIES = ("jitserve", "ltr", "autellix", "ours")
+
+
 class AnewStream:
     """Parse the upstream NUL stream with output-only benchmark receipts."""
 
@@ -213,19 +216,29 @@ class AnewStream:
                 self.row["prompt_tokens"], self.row["prompt_token_sha256"] = prompt
             self.row["output_tokens"] = count
             self.row["finish_reason"] = event["reason"]
+            if "policy_outcome" in event:
+                reason = event["policy_outcome"]
+                computed = event.get("computed_prompt_tokens")
+                need(event["reason"] == "abort" and reason in ("expired_waiting", "expired_running", *EARLY_STOPS)
+                     and type(computed) is int and 0 <= computed <= prompt[0]
+                     and (not count or computed == prompt[0])
+                     and (reason != "expired_waiting" or not count and computed == 0)
+                     and (reason not in EARLY_STOPS or 0 < count < self.row["target"]),
+                     "invalid Ours artifact termination receipt")
+                self.row.update(policy_outcome=reason, prompt_tokens=computed)
 
     def finalize(self):
         need(not self.pending and self.prompt is not None, "incomplete or missing Anew receipt")
         if self.row["finish_reason"] == "abort":
-            self.row["policy_outcome"] = "engine_abort"
+            self.row.setdefault("policy_outcome", "engine_abort")
             return False
-        need(self.row["finish_reason"] == "length"
+        need(self.row["finish_reason"] in ("stop", "length")
              and self.row["output_tokens"] == self.row["target"], "Anew did not reach the exact target")
         self.row["prompt_tokens"], self.row["prompt_token_sha256"] = self.prompt
         return True
 
 
-async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
+async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None, anew_policy="jitserve"):
     import aiohttp
 
     def now():
@@ -273,21 +286,27 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
                 if started >= cutoff:
                     raise asyncio.CancelledError
                 row["start"] = started
-                if anew_inputs is None:
-                    payload = build_payload(
+                if anew_inputs is None or anew_policy == "ours":
+                    native = build_payload(
                         model, chain, stages, job["domain"], sid, member, deadline_unix,
                         request_type=rtype, ttft_slo=(ttft_slo if rtype == 0 else None),
                         tbt_slo=(tbt_slo if rtype == 0 else None),
                         ttft_deadline=(deadline_unix - budget + ttft_slo if rtype == 0 else None),
                     )
+
+                if anew_inputs is None:
+                    payload = native
                     stream = Stream(row)
                 else:
                     entry = stages[sid][member]
+                    # Official JITServe snapshots output_len as real_output_len
+                    # before prediction. LTR/Autellix use a separate length hook.
+                    length = entry["output_tokens"] if anew_policy in ("jitserve", "ours") else 1024
                     payload = dict(
                         request_info=dict(
                             request_type=rtype, collection_id=cid, stage_id=sid, request_id=member,
                             deadline=ttlt_slo, prompt=entry["prompt"],
-                            input_len=anew_inputs[entry["prompt_sha256"]], output_len=1024,
+                            input_len=anew_inputs[entry["prompt_sha256"]], output_len=length,
                             state=entry.get("state", ""),
                         ),
                         slo_constraint=job["received_slo"],
@@ -299,6 +318,9 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None):
                         payload["num_stages"] = len(stages)
                         payload["requests_per_stage"] = job["stage_widths"]
                         payload["served_time"] = started - planned
+                    if anew_policy == "ours":
+                        # Only the public scheduling contract crosses into the planner.
+                        payload["ours1"] = native["vllm_xargs"]["ours1"]
                     stream = AnewStream(row)
                 async with session.post(url, json=payload) as res:
                     if res.status != 200:
@@ -497,7 +519,7 @@ def recorded_requests(roots, start):
                          "successor or completion after an unfinished stage")
                     continue
                 need(sent is not None and first is not None and sent <= first <= end <= root["end"]
-                     and end < end_limit and req["finish_reason"] == "length"
+                     and end < end_limit and req["finish_reason"] in ("stop", "length")
                      and req["output_tokens"] == req["target"]
                      and req["prompt_tokens"] > 0 and bool(req["prompt_token_sha256"]),
                      "invalid exact-length or prompt receipt")
@@ -563,6 +585,7 @@ def main():
     run.add_argument("--url", required=True, help="HTTP loopback server origin")
     run.add_argument("--window", type=float)
     run.add_argument("--smoke", action="store_true")
+    run.add_argument("--anew-policy", choices=("jitserve", "ours", "ltr", "autellix"), default="jitserve")
     run.add_argument("--anew-tokenizer", type=Path,
                      help="use the official JITServe /generate dialect and this local tokenizer")
     pair = op.add_parser("compare")
@@ -592,7 +615,7 @@ def main():
     args.out.mkdir(exist_ok=False)
     endpoint = "/v1/completions" if anew_inputs is None else "/generate"
     result = asyncio.run(replay(args.url.rstrip("/") + endpoint, args.model, plan, warmup, manifest,
-                                args.out, anew_inputs=anew_inputs))
+                                args.out, anew_inputs=anew_inputs, anew_policy=args.anew_policy))
     result["roots_sha256"] = sha((args.out / "ROOTS.json").read_bytes())
     result["start_sha256"] = sha((args.out / "START.json").read_bytes())
     dump(args.out / "RESULT.json", result)

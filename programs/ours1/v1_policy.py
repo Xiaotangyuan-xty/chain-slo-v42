@@ -9,6 +9,7 @@ import json
 import math
 import time
 
+from .strategy import spare_candidate, uncertain_finish
 from .chain_admission import blocks, select
 
 
@@ -243,6 +244,10 @@ class WorkflowPlanner:
         self.fast_track = bool(fast_track) and ablation not in ("no_fast_track", "no_ft_no_preempt")
         self.handoff_seconds = 0.0 if ablation == "no_handoff" else handoff_seconds
         self.kv_horizon = 1 if ablation == "no_kv_lookahead" else 50
+        self.spare_fill = False
+        self.fill_count = 0
+        self.risk_gate = False
+        self.risk_deferrals = 0
         self.successor_boost = 1.0 if ablation == "no_successor_boost" else 2.0
         self.stage0_min_probability = 0.0 if ablation == "no_median_gate" else 0.5
         self.prune_grace_seconds = prune_grace_seconds
@@ -834,6 +839,7 @@ class WorkflowPlanner:
         refill = []
         admissions = []
         blocked_cohorts = False
+        scarce = self.risk_gate and bool(running) and slots < 16
         if reuse_standby and slots and self.standby:
             by_chain = {r[0]: r for r in ready if r[0] not in disproven}
             promoted = set()
@@ -842,7 +848,11 @@ class WorkflowPlanner:
                 candidate = by_chain.get(previous.chain_id)
                 if candidate is None:
                     continue
-                _, _, _, siblings, need = candidate
+                _, cached_member, _, siblings, need = candidate
+                if scarce and cached_member.request_type == 1:
+                    # The old admission score lacks the tail margin. Re-evaluate
+                    # this singleton on the next FIT pass rather than reusing it.
+                    continue
                 ids = tuple(r.request_id for r in siblings)
                 if not self._cached_fits(previous, candidate, now, token_seconds):
                     continue
@@ -888,6 +898,9 @@ class WorkflowPlanner:
                 goal = ready_forecasts.get(cid)
                 if goal is None:
                     goal = self._estimate_goal(cid, member, chain, siblings, now, token_seconds)
+                if scarce and member.request_type == 1 and uncertain_finish(goal):
+                    self.risk_deferrals += 1
+                    continue
                 all_goals.append(goal)
                 if goal["probability"] == 0 and goal.get("supported", True):
                     chain.admitted_score = None
@@ -986,6 +999,19 @@ class WorkflowPlanner:
                         if len(row["members"]) <= slots and row["reservation_blocks"] > cap_blocks:
                             kv_deferred = True
 
+            if self.spare_fill and not wide_reserved and not visible and running:
+                extra = spare_candidate(decisions, self.bindings, slots, stage0_free, token_seconds)
+                if extra is not None:
+                    ids = tuple(extra["members"])
+                    charge = extra["reservation_blocks"]
+                    visible.extend(ids)
+                    scores.update(dict.fromkeys(ids, extra["score"]))
+                    admissions.append(Admission(ids, charge, extra["score"]))
+                    slots -= 1
+                    free_blocks -= charge
+                    stage0_free -= charge
+                    self.fill_count += 1
+
             # Build standby strictly from UNSELECTED positive cohorts (including wider cohorts).
             admitted_st0 = [
                 r["score"] for r in decisions
@@ -1020,9 +1046,14 @@ class WorkflowPlanner:
                 standby_filtered = False
 
         if not visible and not running:
-            # When idle, a conservative logical KV estimate must not deadlock
-            # a ready cohort that fits native chunked prefill.
-            fallback = [siblings for _, _, _, siblings, _ in ready if len(siblings) <= slots]
+            # When idle, admit a ready cohort only when both the physical KV
+            # pool and the Stage-0 knee cap can fund native chunked prefill.
+            fallback = [
+                siblings for _, member, _, siblings, need in ready
+                if len(siblings) <= slots
+                and need <= free_blocks
+                and (member.stage != 0 or not stage0_limited or need <= stage0_free)
+            ]
             if fallback:
                 visible.extend(r.request_id for r in fallback[0])
                 slots -= len(fallback[0])

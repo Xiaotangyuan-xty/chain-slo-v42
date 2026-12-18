@@ -1,13 +1,15 @@
+import asyncio
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from first_stage import observations, report_group
 from launch_pair import CONFIG_RECEIPT, launch, slot_steps, verify_engine_config, wait_owned_release, wide_bank_enabled
-from replay_http import AnewStream, Stream, build_payload, compare, dump, recorded_requests, sha, summarize
+from replay_http import AnewStream, Stream, build_payload, compare, dump, recorded_requests, replay, sha, summarize
 
 
 class ReplayTest(unittest.TestCase):
@@ -70,6 +72,61 @@ class ReplayTest(unittest.TestCase):
         self.assertTrue(stream.finalize())
         self.assertEqual((row["first_token"], row["prompt_tokens"], row["output_tokens"]), (2, 3, 2))
         self.assertEqual(row["prompt_token_sha256"], "frozen-prompt")
+
+    def test_jitserve_native_length_contract(self):
+        async def chunks(length, reason):
+            yield json.dumps(dict(replay_receipt=dict(
+                prompt_tokens=3, prompt_sha256="ids", output_tokens=length,
+                reason=reason))).encode() + b"\0"
+
+        for policy, target in [("jitserve", 17), ("jitserve", 1025), ("ours", 1025), ("ltr", 17), ("autellix", 17)]:
+            reason = "stop" if policy in ("jitserve", "ours") else "length"
+            response = SimpleNamespace(status=200, content=SimpleNamespace(
+                iter_any=lambda: chunks(target, reason)))
+            post = Mock(return_value=nullcontext(response))
+            http = SimpleNamespace(ClientSession=lambda **kw: nullcontext(SimpleNamespace(post=post)),
+                                   ClientTimeout=Mock(), TCPConnector=Mock())
+            job = dict(collection_id=1, task_id="test", domain="single", stage_widths=[1],
+                       received_slo=[0.8, 0.08, 8], request_type=1, arrival_offset_seconds=0)
+            entry = dict(prompt="test", prompt_sha256="sha", output_tokens=target, generation_cap=1056)
+            manifest = dict(seed=42, roots=[1], warmup_roots=[], window_seconds=10, smoke=True)
+            with TemporaryDirectory() as folder, patch.dict("sys.modules", {"aiohttp": http}):
+                asyncio.run(replay("url", "model", [(job, [[entry]])], [], manifest,
+                                   Path(folder), anew_inputs={"sha": 3}, anew_policy=policy))
+                roots = json.loads((Path(folder) / "ROOTS.json").read_text())
+                recorded_requests(roots, json.loads((Path(folder) / "START.json").read_text()))
+            payload = post.call_args.kwargs["json"]
+            self.assertEqual(payload["request_info"]["output_len"], target if policy in ("jitserve", "ours") else 1024)
+            self.assertEqual(payload["target_output_length"], target)
+            if policy == "ours":
+                contract = json.loads(payload["ours1"])
+                self.assertEqual(contract["request_type"], 1)
+                self.assertEqual(contract["generation_caps"], [1056])
+                self.assertNotIn("output_tokens", contract)
+            else:
+                self.assertNotIn("ours1", payload)
+            self.assertEqual(roots[0]["stages"][0][0]["finish_reason"], reason)
+
+    def test_artifact_expiry_receipts_charge_only_computed_tokens(self):
+        for reason, generated, computed in [("expired_waiting", 0, 0), ("expired_running", 0, 20),
+                                            ("expired_running", 40, 128)]:
+            row = dict(target=120, output_tokens=0, first_token=None, finish_reason=None)
+            stream = AnewStream(row)
+            event = dict(prompt_tokens=128, prompt_sha256="test", output_tokens=generated,
+                         reason="abort", policy_outcome=reason, computed_prompt_tokens=computed)
+            stream.feed(json.dumps(dict(replay_receipt=event)).encode() + b"\0", 1)
+            self.assertFalse(stream.finalize())
+            self.assertEqual((row["policy_outcome"], row["prompt_tokens"]), (reason, computed))
+        event["computed_prompt_tokens"] = 3
+        with self.assertRaisesRegex(ValueError, "termination receipt"):
+            stream.feed(json.dumps(dict(replay_receipt=event)).encode() + b"\0", 2)
+
+    def test_native_stop_must_reach_frozen_target(self):
+        stream = AnewStream(dict(target=1025, output_tokens=0, first_token=None))
+        stream.feed(json.dumps(dict(replay_receipt=dict(prompt_tokens=3, prompt_sha256="ids",
+                    output_tokens=1024, reason="stop"))).encode() + b"\0", 1.0)
+        with self.assertRaisesRegex(ValueError, "exact target"):
+            stream.finalize()
 
     def test_official_anew_abort_never_scores_a_completed_member(self):
         row = dict(target=2, output_tokens=0, first_token=None, finish_reason=None)

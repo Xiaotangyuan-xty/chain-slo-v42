@@ -1,4 +1,4 @@
-"""Exclusive-GPU launcher & auditor for Autellix (LAS) and LTR (SJF+QRF) on TP=1/2/4."""
+"""Exclusive-GPU launcher & auditor for Ours, Autellix (LAS) and LTR (SJF+QRF) on TP=1/2/4."""
 
 import argparse
 from collections import Counter
@@ -21,11 +21,11 @@ from urllib.request import urlopen
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--policy", choices=("autellix", "ltr"), required=True)
+    ap.add_argument("--policy", choices=("autellix", "ltr", "ours"), required=True)
     ap.add_argument("--gpu-uuids", required=True)
     ap.add_argument("--tp", type=int, default=1)
     ap.add_argument("--artifact", type=Path, required=True)
-    ap.add_argument("--jitserve-assets", type=Path, required=True)
+    ap.add_argument("--jitserve-assets", type=Path, help="QRF assets for LTR")
     ap.add_argument("--client-python", type=Path, required=True)
     ap.add_argument("--harness-dir", type=Path, required=True)
     ap.add_argument("--study", type=Path, required=True)
@@ -36,7 +36,24 @@ def main():
     ap.add_argument("--hf-overlay", type=Path, default=None)
     ap.add_argument("--startup-timeout", type=float, default=600.0)
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--programs-dir", type=Path, default=Path(__file__).resolve().parents[2] / "programs")
+    ap.add_argument("--fit-path", type=Path, help="Frozen Ours FIT bank (defaults to mixed study asset)")
+    ap.add_argument("--max-model-len", type=int, help="Ours only; default 12288 for Qwen2.5-14/32B, otherwise 8192")
+    ap.add_argument("--ablation", choices=("full", "plus_a", "plus_ab", "plus_ac"), default="full")
+    ap.add_argument("--v3", choices=("off", "a"), default="a")
+    ap.add_argument("--planner-ablation", default="full", choices=(
+        "full", "myopic_stage", "no_future_credit", "no_future_work", "no_future_critical",
+        "no_successor_boost", "no_cohort_packing", "no_standby_refill", "no_handoff",
+    ))
+    ap.add_argument("--expiry-mode", choices=("both", "waiting_only", "running_only", "off"), default="both")
+    ap.add_argument("--native-visibility", choices=("planner", "all"), default="planner")
+    ap.add_argument("--fast-track", action="store_true")
+    ap.add_argument("--kv-knee-cap-ratio", type=float, default=1.0)
     args = ap.parse_args()
+    if args.policy == "ltr" and args.jitserve_assets is None:
+        ap.error("--policy ltr requires --jitserve-assets")
+    if args.policy != "ours" and (args.max_model_len is not None or args.fit_path):
+        ap.error("--fit-path and --max-model-len require --policy ours")
 
     sys.path.insert(0, str(args.harness_dir.resolve()))
     from launch_pair import idle, pids, wait_owned_release, wait_run
@@ -52,6 +69,19 @@ def main():
     if soft != resource.RLIM_INFINITY and soft < 65536:
         resource.setrlimit(resource.RLIMIT_NOFILE, (65536, hard))
 
+    if args.policy == "ours":
+        from hashlib import sha256
+        from replay_http import ANEW_POLICIES
+        need("ours" in ANEW_POLICIES, "replay harness lacks the Ours /generate contract")
+        fit = (args.fit_path or args.study / "assets/OURS1_FIT_MODEL_MIXED_V1.json").resolve()
+        need(fit.is_file(), f"missing FIT bank: {fit}")
+        fit_hash = sha256(fit.read_bytes()).hexdigest()
+        freeze, _ = read_json(args.study / "REPLAY_FREEZE.json")
+        need(freeze.get("expanded_fit_sha256", fit_hash) == fit_hash, "mixed FIT hash mismatch")
+        context = args.max_model_len
+        if context is None:
+            context = 12288 if args.model.name in ("Qwen2.5-14B-Instruct", "Qwen2.5-32B-Instruct") else 8192
+        need(context > 0, "max-model-len must be positive")
     out = args.out.resolve()
     out.mkdir(exist_ok=False)
     repo = args.artifact.resolve()
@@ -111,6 +141,17 @@ def main():
         server_env["ANEW_POLICY_HF_OVERLAY"] = ov
     else:
         server_env.pop("ANEW_POLICY_HF_OVERLAY", None)
+    if args.policy == "ours":
+        py_paths.append(str(args.programs_dir.resolve()))
+        server_env["OURS_ARTIFACT_FIT"] = str(fit)
+        server_env["OURS_ARTIFACT_CONTEXT"] = str(context)
+        server_env["OURS_ARTIFACT_KV_ABLATION"] = args.ablation
+        server_env["OURS_ARTIFACT_V3"] = args.v3
+        server_env["OURS_ARTIFACT_PLANNER"] = args.planner_ablation
+        server_env["OURS_ARTIFACT_EXPIRY"] = args.expiry_mode
+        server_env["OURS_ARTIFACT_VISIBILITY"] = args.native_visibility
+        server_env["OURS_ARTIFACT_FAST_TRACK"] = "1" if args.fast_track else "0"
+        server_env["OURS_ARTIFACT_KV_CAP_RATIO"] = str(args.kv_knee_cap_ratio)
     server_env["PYTHONPATH"] = os.pathsep.join(py_paths)
 
     client_env = dict(env)
@@ -123,13 +164,16 @@ def main():
         "--host", "127.0.0.1",
         "--port", str(port),
         "--model", str(args.model.resolve()),
-        "--scheduling-policy", args.policy,
+        "--scheduling-policy", "fcfs" if args.policy == "ours" else args.policy,
         "--enable-chunked-prefill", "True",
         "--max-num-seqs", "128",
         "--swap-space", "8",
         "--disable-log-requests",
         "--tensor-parallel-size", str(args.tp),
     ]
+    if args.policy == "ours":
+        argv.remove("--disable-log-requests")
+        argv.extend(["--penalty-factor", "100", "--gmax-window", "32"])
     if args.policy == "ltr":
         predictor = args.jitserve_assets.resolve() / "qrf_model/0_qrf_lmsys_chat_llama3_8b.pkl"
         vectorizer = args.jitserve_assets.resolve() / "qrf_vectorizer/0_qrf_lmsys_chat_llama3_8b.pkl"
@@ -189,6 +233,23 @@ def main():
                  and runtime.get("tensor_parallel_size") == args.tp
                  and runtime.get("gpu_uuids") == list(uuids),
                  f"invalid {args.policy} engine receipt")
+            if args.policy == "ours":
+                expected_cap = (
+                    int(runtime["kv_parity_tokens"] * args.kv_knee_cap_ratio / runtime["block_size"])
+                    if runtime["kv_knee_cap_enabled"] else None
+                )
+                need(runtime["fit_sha256"] == fit_hash
+                     and runtime["v3"]["mode"] == args.v3
+                     and runtime["ablation"] == args.ablation
+                     and runtime["planner_ablation"] == args.planner_ablation
+                     and runtime["expiry_mode"] == args.expiry_mode
+                     and runtime["native_visibility"] == args.native_visibility
+                     and runtime["fast_track"] == args.fast_track
+                     and runtime["kv_knee_cap_ratio"] == args.kv_knee_cap_ratio
+                     and runtime["max_model_len"] == context
+                     and runtime["stage0_kv_cap_blocks"] == expected_cap
+                     and runtime["scheduler"] == "ours_jitserve.ArtifactChainScheduler"
+                     and runtime["max_num_batched_tokens"] == 512, "incorrect Ours ablation configuration")
             print(f"ANEW_ENGINE_PASS={args.policy}", json.dumps(runtime), flush=True)
 
             def ownership():
@@ -205,7 +266,7 @@ def main():
                 "--model", str(args.model.resolve()),
                 "--url", url, "--window", str(manifest["window_seconds"]),
                 "--out", str(out / "http"),
-                "--anew-tokenizer", str(args.model.resolve()),
+                "--anew-tokenizer", str(args.model.resolve()), "--anew-policy", args.policy,
             ]
             if args.smoke:
                 client_argv.append("--smoke")

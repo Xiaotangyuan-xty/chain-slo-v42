@@ -1,4 +1,4 @@
-"""Run JITServe's own CLI, adding only exact-output replay and wire receipts."""
+"""Run JITServe's own CLI, adding only wire and configuration receipts."""
 
 import ast
 from contextvars import ContextVar
@@ -37,25 +37,11 @@ def install(repo, receipt_path, gpu_uuid):
     from jitserve.scheduler.policy import SLOPolicy
     from jitserve.scheduler.slo_scheduler import SLOScheduler
     from vllm.engine.output_processor.stop_checker import StopChecker
-    from vllm.sequence import SequenceStatus
 
     for module, name in ((server, "jitserve/server.py"), (SLOPolicy, "jitserve/scheduler/policy.py"),
                          (SLOScheduler, "jitserve/scheduler/slo_scheduler.py"),
                          (StopChecker, "third_party/vllm/vllm/engine/output_processor/stop_checker.py")):
         assert Path(inspect.getfile(module)).resolve() == repo / name, f"unofficial import: {name}"
-    original_stop = StopChecker.maybe_stop_sequence
-
-    def stop(self, seq, new_char_count, sampling_params, lora_req=None):
-        target = sampling_params.target_output_length
-        if target is None:
-            return original_stop(self, seq, new_char_count, sampling_params, lora_req)
-        n = seq.get_output_len()
-        assert 0 < target <= sampling_params.max_tokens and n <= target
-        assert seq.get_len() <= self._get_max_model_len(lora_req)
-        if n == target:
-            seq.status = SequenceStatus.FINISHED_LENGTH_CAPPED
-
-    StopChecker.maybe_stop_sequence = stop
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 

@@ -170,22 +170,29 @@ def select(goals, capacity, max_seqs, block_size=16, *,
             members = sorted(best['members'],
                              key=lambda member: member['arrival'])
             need = sum(charges[member['request']] for member in members)
+            stage = best.get('stage', 0)
+            strict_stage0 = stage == 0 and stage0_capacity is not None
             added = []
             if use_cohort:
-                if fits_kv(need) and len(members) <= max_seqs:
+                if fits_kv(need, stage=stage) and len(members) <= max_seqs:
                     added = list(members)
                     used += need
-                else:
+                elif not strict_stage0:
                     for member in members:
                         charge = charges[member['request']]
-                        if ((not added or fits_kv(charge)) and
+                        if (fits_kv(charge, stage=stage) and
                                 len(added) < max_seqs):
                             added.append(member)
                             used += charge
             else:
                 for member in members:
                     charge = charges[member['request']]
-                    if (((allow_first_member_overbudget and not added) or fits_kv(charge)) and
+                    first = (
+                        allow_first_member_overbudget
+                        and not strict_stage0
+                        and not added
+                    )
+                    if ((first or fits_kv(charge, stage=stage)) and
                             len(added) < max_seqs):
                         added.append(member)
                         used += charge
