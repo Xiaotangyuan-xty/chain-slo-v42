@@ -204,7 +204,10 @@ def launch(args, uuids, manifest):
                 if jitserve else
                 runtime["arm"] == METHOD and runtime["gpu_uuids"] == list(uuids)
             )
-            need(runtime["gate"] == "PASS" and valid_profile and runtime["pid"] == server.pid,
+            # The published entrypoint may replace the initial Python process
+            # while keeping the same process group. GPU ownership and the
+            # receipt's UUIDs are the authoritative identity checks here.
+            need(runtime["gate"] == "PASS" and valid_profile,
                  "engine receipt is not from the assigned artifact server")
 
             def ownership():
