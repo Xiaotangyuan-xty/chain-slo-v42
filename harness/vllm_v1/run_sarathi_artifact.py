@@ -146,6 +146,10 @@ def launch(args, uuids, manifest):
     env.pop("VLLM_USE_V1", None)
     env.pop("SARATHI_ARTIFACT_HF_OVERLAY", None)
     env.pop("SARATHI_ARTIFACT_JITSERVE_TP2", None)
+    if args.smoke:
+        env["REPLAY_ALLOW_SMOKE_INCOMPLETE"] = "1"
+    else:
+        env.pop("REPLAY_ALLOW_SMOKE_INCOMPLETE", None)
     env["SARATHI_ARTIFACT_MAX_MODEL_LEN"] = str(args.max_model_len)
     env["SARATHI_ARTIFACT_BASELINE_MODE"] = args.baseline_mode
     if jitserve and len(uuids) > 1:

@@ -148,6 +148,10 @@ def main():
     )
     env.pop("RAY_ADDRESS", None)
     env.pop("VLLM_USE_V1", None)
+    if args.smoke:
+        env["REPLAY_ALLOW_SMOKE_INCOMPLETE"] = "1"
+    else:
+        env.pop("REPLAY_ALLOW_SMOKE_INCOMPLETE", None)
     if args.tp > 1:
         env["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
         env["NCCL_SOCKET_IFNAME"] = "lo"
