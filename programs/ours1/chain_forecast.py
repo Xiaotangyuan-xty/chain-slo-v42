@@ -18,6 +18,21 @@ DEFAULT_MODEL = {
     'incumbent_density_factor': 1.25,
 }
 
+COST_BOUNDS = {
+    "prefill_tokens_per_decode_unit": (64, 512),
+    "interstage_gap_decode_units": (0, 48),
+    "forecast_guard_decode_units": (0, 64),
+    "service_safety_factor": (1, 1.30),
+}
+
+
+def validate_costs(costs):
+    if not isinstance(costs, dict) or costs.keys() != COST_BOUNDS.keys():
+        raise ValueError("expected exactly four FIT cost parameters")
+    for key, (low, high) in COST_BOUNDS.items():
+        if type(costs[key]) not in (float, int) or not low <= costs[key] <= high:
+            raise ValueError(f"invalid FIT cost: {key}")
+
 
 def topology_key(meta):
     return (meta.get('chain_domain'), int(meta['stages']),
@@ -49,13 +64,17 @@ class StageForecaster:
     """Frozen natural-EOS donor forecaster with exact-topology retrieval and domain fallback."""
 
     def __init__(self, model=None, future_cache_capacity=8192,
-                 static_cache_capacity=4096, *, masked_widths=None,
+                 static_cache_capacity=4096, *, costs=None, masked_widths=None,
                  include_future_work=True, include_future_critical=True,
                  include_future_credit=True, kv_bw_crossover=None,
                  domain_agnostic=False, urgency_lambda=0.0,
-                 urgency_delta_stages=1.0, adaptive_throughput=False):
+                 urgency_delta_stages=1.0, adaptive_throughput=False,
+                 latency_tbt_gate=True):
         self.model = dict(DEFAULT_MODEL)
         self.model.update(model or {})
+        if costs is not None:
+            validate_costs(costs)
+            self.model.update(costs)
         self.records = list(self.model.get('records', []))
         # Original mixed Llama-3.1 banks encoded the stripped template without
         # the one BOS token added by the serving tokenizer. Leave source data
@@ -79,6 +98,7 @@ class StageForecaster:
         self.include_future_credit = bool(include_future_credit)
         self.domain_agnostic = bool(domain_agnostic)
         self.adaptive_throughput = bool(adaptive_throughput)
+        self.latency_tbt_gate = bool(latency_tbt_gate)
         self.urgency_lambda = max(0.0, float(urgency_lambda))
         self.urgency_delta_stages = max(0.0, float(urgency_delta_stages))
         self.kv_bw_crossover = (
@@ -162,6 +182,7 @@ class StageForecaster:
         value = type(self)(
             self.model,
             adaptive_throughput=self.adaptive_throughput,
+            latency_tbt_gate=self.latency_tbt_gate,
             future_cache_capacity=self.future_cache_capacity,
             static_cache_capacity=self.static_cache_capacity,
             masked_widths=(
@@ -570,7 +591,7 @@ class StageForecaster:
             prefill = max((v['prefill_tokens'] for v in views), default=0)
             prefill_s = self.first_token_seconds(prefill, token_seconds)
             ttft_ok = (not waiting_unstarted) or (elapsed_s + prefill_s <= ttft_slo)
-            tbt_ok = token_seconds <= tbt_slo
+            tbt_ok = not self.latency_tbt_gate or token_seconds <= tbt_slo
             if ttft_ok and tbt_ok:
                 timely_count = n
                 timely_credit = sum(credits)

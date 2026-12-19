@@ -1,0 +1,45 @@
+{
+  "identity": {
+    "model": "Qwen3-30B-A3B",
+    "tp": 2,
+    "context": 12288,
+    "fit_sha256": "45d97a0f5cc9c175a00a8e7f5adb0a0d4eef45220422b8915e05e0c17866e3db",
+    "slots": 128,
+    "batch": 512
+  },
+  "parameters": {
+    "prefill_tokens_per_decode_unit": 320,
+    "interstage_gap_decode_units": 18,
+    "forecast_guard_decode_units": 0.0,
+    "service_safety_factor": 1.16
+  },
+  "train": {
+    "n": 646,
+    "workflows": 121,
+    "mae_s": 3.47908821445611,
+    "workflow_mae_s": 7.7450933649812495,
+    "coverage": 0.7569659442724458,
+    "loss": 14.76354590372831,
+    "ttft_mae_ticks": 1.0175261063468506
+  },
+  "baseline": {
+    "n": 684,
+    "workflows": 132,
+    "mae_s": 4.889093592164128,
+    "workflow_mae_s": 9.489418449002311,
+    "coverage": 0.9649122807017544,
+    "loss": 14.889264023490025,
+    "ttft_mae_ticks": 1.1143202271980377
+  },
+  "validation": {
+    "n": 684,
+    "workflows": 132,
+    "mae_s": 3.721595576295245,
+    "workflow_mae_s": 9.10460624675347,
+    "coverage": 0.9005847953216374,
+    "loss": 12.42723603059063,
+    "ttft_mae_ticks": 0.9925343264324468
+  },
+  "train_run": "Qwen3-30B-A3B_train_1837",
+  "validation_run": "Qwen3-30B-A3B_holdout_1837"
+}

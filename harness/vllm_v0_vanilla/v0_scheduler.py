@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 
 from vllm.core.scheduler import Scheduler
+from vllm.core.block.cpu_gpu_block_allocator import NullBlock
 from vllm.sequence import SequenceStatus
 
 from ours1.strategy import flags, refill_due, tail_at_risk, tail_pressure
@@ -47,6 +48,38 @@ def _restore_waiting(saved, current, admitted):
     return restored
 
 
+def _free_swapped_seq_safely(manager, seq):
+    table = manager.block_tables.get(seq.seq_id)
+    if table is None:
+        return False
+    allocator = manager.block_allocator
+    physical = allocator._block_ids_to_allocator
+    mismatched = any(
+        not isinstance(block, NullBlock)
+        and physical[block.block_id] is not getattr(block, "_allocator", None)
+        for block in table.blocks
+    )
+    if not mismatched:
+        return False
+    manager._last_access_blocks_tracker.update_seq_blocks_last_access(
+        seq.seq_id, table.physical_block_ids)
+    manager._last_access_blocks_tracker.remove_seq(seq.seq_id)
+    manager._computed_blocks_tracker.remove_seq(seq.seq_id)
+    for block in table.blocks:
+        if isinstance(block, NullBlock):
+            continue
+        origin = getattr(block, "_allocator", None)
+        target = physical[block.block_id]
+        if target is origin:
+            allocator.free(block)
+        else:
+            target.free(block, keep_block_object=True)
+            origin._block_pool.free_block(block)
+    table._blocks.reset()
+    del manager.block_tables[seq.seq_id]
+    return True
+
+
 class V0ReplayScheduler(Scheduler):
     """Native upstream V0 FCFS scheduler with exact-length replay target binding only."""
 
@@ -57,6 +90,10 @@ class V0ReplayScheduler(Scheduler):
             for seq in seq_group.get_seqs():
                 SEQ_TARGET[seq.seq_id] = int(target)
         super().add_seq_group(seq_group)
+
+    def free_seq(self, seq):
+        if not _free_swapped_seq_safely(self.block_manager, seq):
+            super().free_seq(seq)
 
     def _clear_targets(self, seq_group):
         for seq in seq_group.get_seqs():
@@ -95,6 +132,7 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     _init_model_config = None
     _init_fit_path = None
+    _init_costs = None
     _init_v3 = None
     _init_ablation = "full"
     _init_domain_agnostic = False
@@ -105,6 +143,9 @@ class V0ChainScheduler(V0ReplayScheduler):
     _init_expiry_mode = "both"
     _init_native_visibility = "planner"
     _init_fast_track = False
+    _init_latency_tbt_gate = True
+    _init_idle_rescue = False
+    _init_rescue_ttl_seconds = 60.0
 
     ABLATION_FLAGS = {
         "full": (True, True),
@@ -135,6 +176,13 @@ class V0ChainScheduler(V0ReplayScheduler):
         self.expiry_mode = str(self._init_expiry_mode or "both")
         if self.expiry_mode not in ("both", "waiting_only", "running_only", "off"):
             raise ValueError(f"Unsupported expiry mode: {self.expiry_mode}")
+        self.idle_rescue = bool(self._init_idle_rescue)
+        if self.idle_rescue and self.expiry_mode not in ("both", "waiting_only"):
+            raise ValueError("idle rescue requires waiting-request expiry")
+        self.rescue_ttl_seconds = float(self._init_rescue_ttl_seconds)
+        if not math.isfinite(self.rescue_ttl_seconds) or self.rescue_ttl_seconds <= 0:
+            raise ValueError("rescue TTL must be positive and finite")
+        self._rescue = None
         self.native_visibility = str(self._init_native_visibility or "planner")
         if self.native_visibility not in ("planner", "all"):
             raise ValueError(f"Unsupported native visibility: {self.native_visibility}")
@@ -175,12 +223,13 @@ class V0ChainScheduler(V0ReplayScheduler):
         fit_path = Path(self._init_fit_path)
         myopic = self.planner_ablation == "myopic_stage"
         fit = StageForecaster.load(
-            fit_path,
+            fit_path, costs=self._init_costs,
             include_future_work=self.planner_ablation != "no_future_work" and not myopic,
             include_future_critical=self.planner_ablation != "no_future_critical" and not myopic,
             include_future_credit=self.planner_ablation != "no_future_credit" and not myopic,
             kv_bw_crossover=self.kv_bw_crossover,
             adaptive_throughput="a" in mode,
+            latency_tbt_gate=bool(self._init_latency_tbt_gate),
             domain_agnostic=self.domain_agnostic,
             urgency_lambda=self.urgency_lambda,
             urgency_delta_stages=self.urgency_delta_stages,
@@ -216,6 +265,7 @@ class V0ChainScheduler(V0ReplayScheduler):
         self._workflow_last_planned_waiting = None
         self._workflow_standby_filtered = False
         self._workflow_decode_sample = None
+        self.trace_fit = os.environ.get("OURS_TRACE_FIT") == "1"
         self.policy_flags = flags(os.environ.get("OURS_POLICY_FLAGS", ""))
         self.tail_control = "C" in self.policy_flags
         self.workflow_planner.risk_gate = "E" in self.policy_flags
@@ -230,6 +280,8 @@ class V0ChainScheduler(V0ReplayScheduler):
             waiting_sum=0, waiting_max=0, visible_sum=0, visible_max=0,
             expired_running=0, expired_waiting=0, kv_deferred=0,
             cap_steps=0, cap_free_min=None,
+            rescue_retained=0, rescue_scheduled=0, rescue_completed=0,
+            rescue_preempted=0, rescue_expired=0,
         )
 
         logger.info(
@@ -302,8 +354,9 @@ class V0ChainScheduler(V0ReplayScheduler):
         # V0 sets first_token_time in the output processor, in Unix seconds.
         # With async output, the first sample may be appended one step earlier.
         first = sg.metrics.first_token_time
-        if first is not None and member.ttft_deadline_unix_s is not None:
-            return first > member.ttft_deadline_unix_s
+        if first is not None:
+            first_monotonic = first + chain.deadline - member.deadline_unix_s
+            return first_monotonic > waiting_deadline(member, chain)
         return (self.use_async_output_proc and generated == 1 and first is None
                 and waiting_deadline(member, chain) <= now)
 
@@ -327,6 +380,46 @@ class V0ChainScheduler(V0ReplayScheduler):
             self.abort_seq_group(live)
             self.expired_groups.extend(groups[rid] for rid in live)
 
+    def _clear_rescue(self, request_id, outcome=None):
+        if self._rescue is not None and self._rescue["group"].request_id == request_id:
+            self._rescue = None
+            if outcome is not None:
+                self._ablation_metrics[outcome] += 1
+                logger.info("Ours rescue request=%s outcome=%s metrics=%s", request_id, outcome,
+                            {key: value for key, value in self._ablation_metrics.items()
+                             if key.startswith("rescue_")})
+
+    def _stop_rescue(self, reason):
+        if self._rescue is None:
+            return
+        sg = self._rescue["group"]
+        if sg in self.running and not self._flush_running(sg):
+            self._clear_rescue(sg.request_id)
+            return
+        seq = _primary_seq(sg)
+        computed = seq.data.get_num_computed_tokens()
+        prefill = seq.get_prompt_len() if seq.get_output_len() else min(computed, seq.get_prompt_len())
+        self._clear_rescue(sg.request_id, reason)
+        if any(sg in queue for queue in (self.waiting, self.running, self.swapped)):
+            self._terminate({sg.request_id: (sg, reason, prefill)})
+        else:
+            assert sg.request_id not in self._workflow_dispatched
+            seq.status = SequenceStatus.FINISHED_ABORTED
+            self._retire_seq_group(sg, aborted=True)
+            self.expired_groups.append((sg, reason, prefill))
+
+    def _offer_rescue(self, sg, member, now):
+        if (not self.idle_rescue or self._rescue is not None
+                or member.stage != 0 or member.widths != (1,)
+                or sg.request_id in self._workflow_dispatched
+                or _primary_seq(sg).get_output_len()
+                or _primary_seq(sg).data.get_num_computed_tokens()):
+            return False
+        self._rescue = dict(group=sg, expires_at=now + self.rescue_ttl_seconds)
+        self._ablation_metrics["rescue_retained"] += 1
+        logger.info("Ours rescue request=%s retained ttl=%.3f", sg.request_id, self.rescue_ttl_seconds)
+        return True
+
     def _expire_requests(self, now):
         """Retire hard deadlines before native scheduling, including chunked prefill."""
         bindings = self.workflow_planner.bindings
@@ -342,12 +435,16 @@ class V0ChainScheduler(V0ReplayScheduler):
         for state, queue in queues:
             for sg in tuple(queue):
                 rid = sg.request_id
+                if self._rescue is not None and rid == self._rescue["group"].request_id:
+                    continue
                 entry = bindings.get(rid)
                 if entry is None:
                     continue
                 member, chain = entry
                 seq = _primary_seq(sg)
                 if not self._expired(sg, member, chain, now):
+                    continue
+                if state == "waiting" and self._offer_rescue(sg, member, now):
                     continue
                 if state == "running":
                     if not self._flush_running(sg) or not self._expired(sg, member, chain, now):
@@ -364,6 +461,10 @@ class V0ChainScheduler(V0ReplayScheduler):
                     item[1] == reason for item in expired.values()
                 )
             self._terminate(expired)
+        if self._rescue is not None:
+            sg = self._rescue["group"]
+            if sg in self.waiting:
+                self.waiting.remove(sg)
 
     def _stage0_capacity(self, physical, reserved):
         if self._workflow_stage0_kv_cap_blocks is None:
@@ -528,10 +629,19 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     def _retire_seq_group(self, sg, *, aborted=False):
         rid = sg.request_id
+        if aborted:
+            for seq in sg.get_seqs():
+                if not seq.is_finished():
+                    seq.status = SequenceStatus.FINISHED_ABORTED
+            self._clear_rescue(rid)
         self._workflow_dispatched.discard(rid)
         seq = _primary_seq(sg)
         if seq is not None:
             succeeded = (not aborted) and (seq.status in SUCCESS_STATUSES)
+            if not succeeded:
+                self._clear_rescue(rid)
+            if succeeded and self._rescue is not None and self._rescue["group"].request_id == rid:
+                self._clear_rescue(rid, "rescue_completed")
             self.workflow_planner.finish(
                 rid,
                 succeeded=succeeded,
@@ -546,14 +656,16 @@ class V0ChainScheduler(V0ReplayScheduler):
 
     def abort_seq_group(self, request_id):
         rids = {request_id} if isinstance(request_id, str) else set(request_id)
-        aborted = [
-            sg
+        aborted = {
+            sg.request_id: sg
             for q in (self.waiting, self.running, self.swapped)
             for sg in q
             if sg.request_id in rids
-        ]
+        }
+        if self._rescue is not None and self._rescue["group"].request_id in rids:
+            aborted.setdefault(self._rescue["group"].request_id, self._rescue["group"])
         super().abort_seq_group(rids)
-        for sg in aborted:
+        for sg in aborted.values():
             self._retire_seq_group(sg, aborted=True)
 
     def _native_schedule(self):
@@ -615,6 +727,12 @@ class V0ChainScheduler(V0ReplayScheduler):
             )
             self._workflow_decode_clock.observe(elapsed, len(prev_ready), progressed)
 
+        if self._rescue is not None:
+            if self._rescue["expires_at"] <= step_start:
+                self._stop_rescue("rescue_expired")
+            elif self._rescue["group"] in self.running and (self.waiting or self.swapped):
+                self._stop_rescue("rescue_preempted")
+
         self._expire_requests(step_start)
         replan = (self.recheck_throughput or self.tail_control) and self._recheck_running(step_start)
         running = tuple(self.running)
@@ -626,8 +744,16 @@ class V0ChainScheduler(V0ReplayScheduler):
         )
         planned_waiting = bool(self.workflow_planner.bindings and self.waiting)
         slots = max(0, self.max_num_active_reqs - len(running) - len(self.swapped))
+        rescue_only = self._rescue is not None and not (self.waiting or self.running or self.swapped)
 
-        if not planned_waiting:
+        if rescue_only:
+            saved = self.waiting
+            self.waiting = deque((self._rescue["group"],))
+            try:
+                out = self._native_schedule()
+            finally:
+                self.waiting = saved
+        elif not planned_waiting:
             out = self._native_schedule()
         elif slots == 0:
             self._workflow_plan = Plan(())
@@ -754,6 +880,8 @@ class V0ChainScheduler(V0ReplayScheduler):
             out = self._schedule_visible_waiting(self._workflow_plan.visible, seconds)
 
         scheduler_outputs = out[1]
+        for sg in scheduler_outputs.ignored_seq_groups:
+            self._on_finished(sg)
         min_decode_batch = min(4, self.max_num_active_reqs)
         if len(decode) >= min_decode_batch and scheduler_outputs.scheduled_seq_groups:
             self._workflow_decode_sample = (step_start, decode)
@@ -764,9 +892,19 @@ class V0ChainScheduler(V0ReplayScheduler):
             rid = ssg.seq_group.request_id
             if rid not in running_ids and rid not in self._workflow_dispatched:
                 self._workflow_dispatched.add(rid)
+                if self._rescue is not None and rid == self._rescue["group"].request_id:
+                    self._ablation_metrics["rescue_scheduled"] += 1
+                    logger.info("Ours rescue request=%s scheduled", rid)
                 if rid in self.workflow_planner.bindings:
                     if dispatch_at is None:
                         dispatch_at = time.monotonic()
+                    if self.trace_fit:
+                        member, _ = self.workflow_planner.bindings[rid]
+                        logger.info(
+                            "FIT_DISPATCH %s %d %d %.8f %.8f",
+                            member.chain_id, member.stage, member.member,
+                            dispatch_at, self._workflow_decode_clock.estimate(),
+                        )
                     self.workflow_planner.record_dispatch(
                         rid, self._workflow_plan.admitted_scores.get(rid), now=dispatch_at
                     )

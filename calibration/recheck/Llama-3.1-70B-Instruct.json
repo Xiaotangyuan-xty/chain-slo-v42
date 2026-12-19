@@ -1,0 +1,86 @@
+{
+  "identity": {
+    "model": "Llama-3.1-70B-Instruct",
+    "tp": 4,
+    "context": 8192,
+    "fit_sha256": "45d97a0f5cc9c175a00a8e7f5adb0a0d4eef45220422b8915e05e0c17866e3db",
+    "slots": 128,
+    "batch": 512
+  },
+  "parameters": {
+    "prefill_tokens_per_decode_unit": 384,
+    "interstage_gap_decode_units": 12,
+    "forecast_guard_decode_units": 0.0,
+    "service_safety_factor": 1.08
+  },
+  "train": {
+    "n": 196,
+    "workflows": 94,
+    "mae_s": 3.038081524315674,
+    "workflow_mae_s": 3.6630229926949016,
+    "mean_error_s": 0.4383522009516012,
+    "tick_median_s": 0.13615525,
+    "tick_default_fraction": 0.0,
+    "coverage": 0.7806122448979592,
+    "loss": 14.978844992583708,
+    "ttft_mae_ticks": 0.6652536233032759
+  },
+  "baseline": {
+    "n": 214,
+    "workflows": 83,
+    "mae_s": 6.041770072220031,
+    "workflow_mae_s": 8.728143220226759,
+    "mean_error_s": 4.409174689188677,
+    "tick_median_s": 0.13463566999999999,
+    "tick_default_fraction": 0.0,
+    "coverage": 0.883177570093458,
+    "loss": 17.927684427124117,
+    "ttft_mae_ticks": 1.7063581743526104
+  },
+  "validation": {
+    "n": 214,
+    "workflows": 83,
+    "mae_s": 3.0893513554098133,
+    "workflow_mae_s": 4.975804936862003,
+    "mean_error_s": -0.3792000983716919,
+    "tick_median_s": 0.13463566999999999,
+    "tick_default_fraction": 0.0,
+    "coverage": 0.6682242990654206,
+    "loss": 16.920949557323446,
+    "ttft_mae_ticks": 0.7755586004487898
+  },
+  "selection": {
+    "train": {
+      "roots": 1440,
+      "early_dispatch": 28,
+      "eligible": 196,
+      "load_segment_0": 118,
+      "topology_1": 102,
+      "topology_3": 48,
+      "topology_2": 19,
+      "incomplete": 1214,
+      "topology_4": 27,
+      "load_segment_1": 71,
+      "load_segment_2": 7,
+      "late_dispatch": 2,
+      "ttft_members": 440
+    },
+    "validation": {
+      "roots": 1440,
+      "early_dispatch": 26,
+      "eligible": 214,
+      "load_segment_0": 140,
+      "topology_1": 131,
+      "topology_3": 45,
+      "topology_2": 19,
+      "topology_4": 19,
+      "incomplete": 1198,
+      "load_segment_1": 71,
+      "load_segment_2": 3,
+      "late_dispatch": 2,
+      "ttft_members": 425
+    }
+  },
+  "train_run": "Llama-3.1-70B-Instruct_train_1840",
+  "validation_run": "Llama-3.1-70B-Instruct_holdout_1840"
+}

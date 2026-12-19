@@ -85,6 +85,19 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
         install_ours(server, repo)
     else:
         StopChecker.maybe_stop_sequence = stop
+        if policy_name in ("jitserve", "ltr", "autellix"):
+            # JITServe's pinned server overwrites the parsed context length
+            # with 8192. Restore the launcher's model-specific context without
+            # modifying the JITServe base.
+            original_create = server.AsyncLLMEngine.from_engine_args
+
+            def create(engine_args, *args, **kwargs):
+                context = os.environ.get("SARATHI_ARTIFACT_MAX_MODEL_LEN")
+                if context is not None:
+                    engine_args.max_model_len = int(context)
+                return original_create(engine_args, *args, **kwargs)
+
+            server.AsyncLLMEngine.from_engine_args = staticmethod(create)
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 
@@ -144,6 +157,12 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
             from ours_jitserve import verify_ours
             expected_sched = "ours_jitserve.ArtifactChainScheduler"
             extra = verify_ours(server, sched_obj, StopChecker, original_stop)
+        elif policy_name == "jitserve":
+            assert server.use_prediction and server.use_graph_matching and server.use_online_refinement
+            assert type(server.prediction_client).__module__ == "jitserve.request_analyzer.prediction"
+            assert server.deepresearch_base_graphs
+            extra = dict(official_training_graphs=len(server.deepresearch_base_graphs),
+                         predictor=type(server.prediction_client).__module__)
         assert sched_cls == expected_sched, f"unexpected scheduler {sched_cls} (expected {expected_sched})"
         policy_obj = getattr(sched_obj, "policy", None)
         policy_cls = type(policy_obj).__name__ if policy_obj is not None else "None"

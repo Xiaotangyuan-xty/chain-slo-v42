@@ -1,5 +1,6 @@
 """Frozen v3-A on the JITServe fork (ef3ab0c), using its /generate and native stop path."""
 import inspect
+import json
 import os
 from pathlib import Path
 
@@ -36,14 +37,26 @@ class ArtifactChainScheduler(V0ChainScheduler):
             self.abort_seq_group(rid)
             raise ValueError("Ours contract rejected during planner registration")
 
+    def _delete_policy_group(self, group):
+        if group in self.policy.seq_group_dict.get(group.collection_id, ()):
+            self.policy.delete_seq_group(group)
+
     def abort_seq_group(self, request_id):
         ids = {request_id} if isinstance(request_id, str) else set(request_id)
         # The fork deletes policy entries on finish, but skips them on abort.
         for queue in (self.running, self.waiting, self.swapped):
             for group in queue:
                 if group.request_id in ids:
-                    self.policy.delete_seq_group(group)
+                    self._delete_policy_group(group)
         super().abort_seq_group(ids)
+
+    def _on_finished(self, seq_group):
+        self._delete_policy_group(seq_group)
+        super()._on_finished(seq_group)
+
+    def _retire_seq_group(self, seq_group, *, aborted=False):
+        self._delete_policy_group(seq_group)
+        super()._retire_seq_group(seq_group, aborted=aborted)
 
 
 def deliver_expired(frontend, virtual_engine):
@@ -66,6 +79,9 @@ def deliver_expired(frontend, virtual_engine):
 def install_ours(server, repo):
     if Path(inspect.getfile(Scheduler)).resolve() != repo / "third_party/vllm/vllm/core/scheduler.py":
         raise RuntimeError("Ours requires JITServe's scheduler module")
+    ArtifactChainScheduler._init_costs = json.loads(
+        os.environ.get("OURS_ARTIFACT_COSTS", "null")
+    )
     ArtifactChainScheduler._init_fit_path = os.environ["OURS_ARTIFACT_FIT"]
     ArtifactChainScheduler._init_ablation = os.environ.get("OURS_ARTIFACT_KV_ABLATION", "full")
     ArtifactChainScheduler._init_v3 = {"mode": os.environ.get("OURS_ARTIFACT_V3", "a")}
@@ -74,6 +90,9 @@ def install_ours(server, repo):
     ArtifactChainScheduler._init_expiry_mode = os.environ.get("OURS_ARTIFACT_EXPIRY", "both")
     ArtifactChainScheduler._init_native_visibility = os.environ.get("OURS_ARTIFACT_VISIBILITY", "planner")
     ArtifactChainScheduler._init_fast_track = os.environ.get("OURS_ARTIFACT_FAST_TRACK", "0") == "1"
+    ArtifactChainScheduler._init_latency_tbt_gate = os.environ.get("OURS_ARTIFACT_LATENCY_TBT_GATE", "clock") == "clock"
+    ArtifactChainScheduler._init_idle_rescue = os.environ.get("OURS_ARTIFACT_IDLE_RESCUE", "0") == "1"
+    ArtifactChainScheduler._init_rescue_ttl_seconds = float(os.environ.get("OURS_ARTIFACT_RESCUE_TTL", "60"))
     original_info = server._build_request_info
     original_drop = server._is_dropped
     original_create = server.AsyncLLMEngine.from_engine_args
@@ -118,7 +137,7 @@ def install_ours(server, repo):
     async def step(frontend, virtual_engine):
         running = await original_step(frontend, virtual_engine)
         deliver_expired(frontend, virtual_engine)
-        return running
+        return running or frontend.engine.scheduler[virtual_engine]._rescue is not None
 
     server._build_request_info = build_info
     server._is_dropped = is_dropped
@@ -156,16 +175,23 @@ def verify_ours(server, scheduler, checker, original_stop):
         and scheduler.expiry_mode == os.environ.get("OURS_ARTIFACT_EXPIRY", "both")
         and scheduler.native_visibility == os.environ.get("OURS_ARTIFACT_VISIBILITY", "planner")
         and scheduler.workflow_planner.fast_track is (os.environ.get("OURS_ARTIFACT_FAST_TRACK", "0") == "1")
+        and fit.latency_tbt_gate is (os.environ.get("OURS_ARTIFACT_LATENCY_TBT_GATE", "clock") == "clock")
+        and scheduler.idle_rescue is (os.environ.get("OURS_ARTIFACT_IDLE_RESCUE", "0") == "1")
+        and scheduler.rescue_ttl_seconds == float(os.environ.get("OURS_ARTIFACT_RESCUE_TTL", "60"))
         and all(getattr(fit, key) is value for key, value in expected_future.items())
         and not server.use_prediction and not server.use_graph_matching
         and not server.use_online_refinement
     )
     if not valid:
         raise RuntimeError("Ours ablation artifact binding failed")
-    return dict(policy_flags=scheduler.policy_flags, backend="jitserve", native_stop=True, v3=scheduler.v3,
+    costs = scheduler._init_costs
+    effective = {key: fit.model[key] for key in costs} if costs is not None else None
+    return dict(costs=effective, policy_flags=scheduler.policy_flags, backend="jitserve", native_stop=True, v3=scheduler.v3,
                 ablation=scheduler.ablation, planner_ablation=planner,
                 expiry_mode=scheduler.expiry_mode, native_visibility=scheduler.native_visibility,
                 fast_track=scheduler.workflow_planner.fast_track,
+                latency_tbt_gate=fit.latency_tbt_gate,
+                idle_rescue=scheduler.idle_rescue, rescue_ttl_seconds=scheduler.rescue_ttl_seconds,
                 domain_agnostic=fit.domain_agnostic, urgency_lambda=fit.urgency_lambda,
                 kv_bw_work_enabled=scheduler.kv_bw_work_enabled,
                 kv_knee_cap_enabled=scheduler.kv_knee_cap_enabled,

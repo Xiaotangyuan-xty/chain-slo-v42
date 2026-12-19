@@ -21,11 +21,11 @@ from urllib.request import urlopen
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--policy", choices=("autellix", "ltr", "ours"), required=True)
+    ap.add_argument("--policy", choices=("autellix", "ltr", "ours", "jitserve"), required=True)
     ap.add_argument("--gpu-uuids", required=True)
     ap.add_argument("--tp", type=int, default=1)
     ap.add_argument("--artifact", type=Path, required=True)
-    ap.add_argument("--jitserve-assets", type=Path, help="QRF assets for LTR")
+    ap.add_argument("--jitserve-assets", type=Path, help="QRF assets for LTR or official JITServe")
     ap.add_argument("--client-python", type=Path, required=True)
     ap.add_argument("--harness-dir", type=Path, required=True)
     ap.add_argument("--study", type=Path, required=True)
@@ -37,8 +37,9 @@ def main():
     ap.add_argument("--startup-timeout", type=float, default=600.0)
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--programs-dir", type=Path, default=Path(__file__).resolve().parents[2] / "programs")
+    ap.add_argument("--cost-profile", type=Path, help="Model- and TP-specific FIT costs for Ours")
     ap.add_argument("--fit-path", type=Path, help="Frozen Ours FIT bank (defaults to mixed study asset)")
-    ap.add_argument("--max-model-len", type=int, help="Ours only; default 12288 for Qwen2.5-14/32B, otherwise 8192")
+    ap.add_argument("--max-model-len", type=int, help="Anew arm context limit, inferred from the model family when omitted")
     ap.add_argument("--ablation", choices=("full", "plus_a", "plus_ab", "plus_ac"), default="full")
     ap.add_argument("--v3", choices=("off", "a"), default="a")
     ap.add_argument("--planner-ablation", default="full", choices=(
@@ -48,12 +49,20 @@ def main():
     ap.add_argument("--expiry-mode", choices=("both", "waiting_only", "running_only", "off"), default="both")
     ap.add_argument("--native-visibility", choices=("planner", "all"), default="planner")
     ap.add_argument("--fast-track", action="store_true")
+    ap.add_argument("--idle-rescue", action="store_true")
+    ap.add_argument("--rescue-ttl", type=float, default=60.0)
+    ap.add_argument("--latency-tbt-gate", choices=("clock", "ttft_only"), default="clock")
     ap.add_argument("--kv-knee-cap-ratio", type=float, default=1.0)
+    ap.add_argument("--policy-flags", choices=("", "A", "B", "C", "AB", "AC", "BC", "ABC",
+                                                "D", "BD", "CD", "BCD", "E", "BE", "DE", "BDE"),
+                    default="", help="explicit Ours policy ablation flags")
     args = ap.parse_args()
-    if args.policy == "ltr" and args.jitserve_assets is None:
-        ap.error("--policy ltr requires --jitserve-assets")
-    if args.policy != "ours" and (args.max_model_len is not None or args.fit_path):
-        ap.error("--fit-path and --max-model-len require --policy ours")
+    if args.policy in ("ltr", "jitserve") and args.jitserve_assets is None:
+        ap.error("--policy ltr/jitserve requires --jitserve-assets")
+    if args.policy != "ours" and (args.fit_path or args.cost_profile):
+        ap.error("--cost-profile and --fit-path require --policy ours")
+    if args.policy != "ours" and (args.idle_rescue or args.latency_tbt_gate != "clock"):
+        ap.error("idle rescue and latency gate require --policy ours")
 
     sys.path.insert(0, str(args.harness_dir.resolve()))
     from launch_pair import idle, pids, wait_owned_release, wait_run
@@ -69,6 +78,17 @@ def main():
     if soft != resource.RLIM_INFINITY and soft < 65536:
         resource.setrlimit(resource.RLIMIT_NOFILE, (65536, hard))
 
+    context = None
+    if args.policy in ("ours", "jitserve", "ltr", "autellix"):
+        context = args.max_model_len
+        if context is None:
+            context = (
+                12288 if args.model.name in ("Qwen2.5-14B-Instruct", "Qwen2.5-32B-Instruct",
+                                             "Qwen3-30B-A3B")
+                else 8192
+            )
+        need(context > 0, "max-model-len must be positive")
+
     if args.policy == "ours":
         from hashlib import sha256
         from replay_http import ANEW_POLICIES
@@ -78,10 +98,20 @@ def main():
         fit_hash = sha256(fit.read_bytes()).hexdigest()
         freeze, _ = read_json(args.study / "REPLAY_FREEZE.json")
         need(freeze.get("expanded_fit_sha256", fit_hash) == fit_hash, "mixed FIT hash mismatch")
-        context = args.max_model_len
-        if context is None:
-            context = 12288 if args.model.name in ("Qwen2.5-14B-Instruct", "Qwen2.5-32B-Instruct") else 8192
-        need(context > 0, "max-model-len must be positive")
+        costs = None
+        if args.cost_profile:
+            profile, _ = read_json(args.cost_profile)
+            expected = dict(
+                model=args.model.resolve().name,
+                tp=args.tp,
+                context=context,
+                fit_sha256=fit_hash,
+                slots=128,
+                batch=512,
+            )
+            need(profile["identity"] == expected, "FIT profile does not match launch configuration")
+            costs = profile["parameters"]
+            need(isinstance(costs, dict), "missing FIT costs")
     out = args.out.resolve()
     out.mkdir(exist_ok=False)
     repo = args.artifact.resolve()
@@ -143,6 +173,10 @@ def main():
         server_env.pop("ANEW_POLICY_HF_OVERLAY", None)
     if args.policy == "ours":
         py_paths.append(str(args.programs_dir.resolve()))
+        # The primary Ours-JIT arm is always the frozen default policy.  Do not
+        # let a shell or a previous ablation job change it through inheritance.
+        server_env["OURS_POLICY_FLAGS"] = args.policy_flags
+        server_env["OURS_ARTIFACT_COSTS"] = json.dumps(costs)
         server_env["OURS_ARTIFACT_FIT"] = str(fit)
         server_env["OURS_ARTIFACT_CONTEXT"] = str(context)
         server_env["OURS_ARTIFACT_KV_ABLATION"] = args.ablation
@@ -151,7 +185,12 @@ def main():
         server_env["OURS_ARTIFACT_EXPIRY"] = args.expiry_mode
         server_env["OURS_ARTIFACT_VISIBILITY"] = args.native_visibility
         server_env["OURS_ARTIFACT_FAST_TRACK"] = "1" if args.fast_track else "0"
+        server_env["OURS_ARTIFACT_IDLE_RESCUE"] = "1" if args.idle_rescue else "0"
+        server_env["OURS_ARTIFACT_RESCUE_TTL"] = str(args.rescue_ttl)
+        server_env["OURS_ARTIFACT_LATENCY_TBT_GATE"] = args.latency_tbt_gate
         server_env["OURS_ARTIFACT_KV_CAP_RATIO"] = str(args.kv_knee_cap_ratio)
+    elif args.policy in ("jitserve", "ltr", "autellix"):
+        server_env["SARATHI_ARTIFACT_MAX_MODEL_LEN"] = str(context)
     server_env["PYTHONPATH"] = os.pathsep.join(py_paths)
 
     client_env = dict(env)
@@ -173,8 +212,11 @@ def main():
     ]
     if args.policy == "ours":
         argv.remove("--disable-log-requests")
+    if args.policy in ("ours", "jitserve"):
         argv.extend(["--penalty-factor", "100", "--gmax-window", "32"])
-    if args.policy == "ltr":
+    if args.policy in ("jitserve", "ltr", "autellix"):
+        argv.extend(["--max-model-len", str(context)])
+    if args.policy in ("ltr", "jitserve"):
         predictor = args.jitserve_assets.resolve() / "qrf_model/0_qrf_lmsys_chat_llama3_8b.pkl"
         vectorizer = args.jitserve_assets.resolve() / "qrf_vectorizer/0_qrf_lmsys_chat_llama3_8b.pkl"
         need(predictor.is_file() and vectorizer.is_file(), "missing official JITServe QRF assets")
@@ -238,7 +280,7 @@ def main():
                     int(runtime["kv_parity_tokens"] * args.kv_knee_cap_ratio / runtime["block_size"])
                     if runtime["kv_knee_cap_enabled"] else None
                 )
-                need(runtime["fit_sha256"] == fit_hash
+                need(runtime["fit_sha256"] == fit_hash and runtime["costs"] == costs
                      and runtime["v3"]["mode"] == args.v3
                      and runtime["ablation"] == args.ablation
                      and runtime["planner_ablation"] == args.planner_ablation

@@ -1,4 +1,4 @@
-"""Run JITServe's own CLI, adding only wire and configuration receipts."""
+"""Run JITServe's own CLI, adding only exact-output replay and wire receipts."""
 
 import ast
 from contextvars import ContextVar
@@ -31,8 +31,11 @@ def masked_uuid():
     return device
 
 
-def install(repo, receipt_path, gpu_uuid):
-    assert masked_uuid() == gpu_uuid, "legacy CUDA mask did not resolve to GPU2"
+def install(repo, receipt_path, gpu_uuid, *, gpu_uuids=None, receipt_builder=None):
+    if gpu_uuids is None:
+        assert masked_uuid() == gpu_uuid, "legacy CUDA mask did not resolve to the assigned GPU"
+    elif masked_uuids() != tuple(gpu_uuids):
+        raise ValueError("legacy CUDA mask does not match the ordered Slurm allocation")
     from jitserve import server
     from jitserve.scheduler.policy import SLOPolicy
     from jitserve.scheduler.slo_scheduler import SLOScheduler
@@ -42,6 +45,19 @@ def install(repo, receipt_path, gpu_uuid):
                          (SLOScheduler, "jitserve/scheduler/slo_scheduler.py"),
                          (StopChecker, "third_party/vllm/vllm/engine/output_processor/stop_checker.py")):
         assert Path(inspect.getfile(module)).resolve() == repo / name, f"unofficial import: {name}"
+
+    # The pinned JITServe server hard-codes max_model_len=8192 immediately
+    # after parsing the CLI arguments. Keep the base untouched, and apply the
+    # model-specific context contract at the adapter boundary instead.
+    original_create = server.AsyncLLMEngine.from_engine_args
+
+    def create(engine_args, *args, **kwargs):
+        context = os.environ.get("SARATHI_ARTIFACT_MAX_MODEL_LEN")
+        if context is not None:
+            engine_args.max_model_len = int(context)
+        return original_create(engine_args, *args, **kwargs)
+
+    server.AsyncLLMEngine.from_engine_args = staticmethod(create)
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 
@@ -82,6 +98,10 @@ def install(repo, receipt_path, gpu_uuid):
     async def init(args, *a, **kw):
         app = await original_init(args, *a, **kw)
         engine = server.engine.engine
+        if receipt_builder is not None:
+            receipt = receipt_builder(server, args, engine)
+            receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+            return app
         cache, sched = engine.cache_config, engine.scheduler_config
         scheduler_types = [type(s).__module__ + "." + type(s).__name__ for s in engine.scheduler]
         assert scheduler_types == ["jitserve.scheduler.slo_scheduler.SLOScheduler"]
@@ -95,6 +115,7 @@ def install(repo, receipt_path, gpu_uuid):
             "gate": "PASS", "gpu_uuid": gpu_uuid, "pid": os.getpid(),
             "scheduler": scheduler_types[0], "predictor": type(server.prediction_client).__module__,
             "swap_bytes": cache.swap_space_bytes, "gpu_blocks": cache.num_gpu_blocks,
+            "block_size": cache.block_size,
             "cpu_blocks": cache.num_cpu_blocks, "slots": sched.max_num_seqs,
             "max_num_batched_tokens": sched.max_num_batched_tokens,
             "max_model_len": sched.max_model_len, "enforce_eager": engine.model_config.enforce_eager,
@@ -108,17 +129,21 @@ def install(repo, receipt_path, gpu_uuid):
     return server
 
 
-def main():
-    repo, receipt, gpu_uuid = Path(sys.argv[1]).resolve(), Path(sys.argv[2]), sys.argv[3]
-    server = install(repo, receipt, gpu_uuid)
+def run_upstream_cli(repo, server, argv):
     source = repo / "jitserve/server.py"
     tree = ast.parse(source.read_text(), filename=str(source))
     tail = tree.body[-1]
     assert isinstance(tail, ast.If) and ast.unparse(tail.test) == "__name__ == '__main__'"
     # Execute the upstream CLI parser and run_server call with the observation
     # hooks already installed. Do not duplicate or shadow its defaults.
-    sys.argv = [str(source), *sys.argv[4:]]
+    sys.argv = [str(source), *argv]
     exec(compile(ast.Module(body=tail.body, type_ignores=[]), str(source), "exec"), server.__dict__)
+
+
+def main():
+    repo, receipt, gpu_uuid = Path(sys.argv[1]).resolve(), Path(sys.argv[2]), sys.argv[3]
+    server = install(repo, receipt, gpu_uuid)
+    run_upstream_cli(repo, server, sys.argv[4:])
 
 
 if __name__ == "__main__":

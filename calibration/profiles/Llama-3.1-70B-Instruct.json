@@ -1,0 +1,45 @@
+{
+  "identity": {
+    "model": "Llama-3.1-70B-Instruct",
+    "tp": 4,
+    "context": 8192,
+    "fit_sha256": "45d97a0f5cc9c175a00a8e7f5adb0a0d4eef45220422b8915e05e0c17866e3db",
+    "slots": 128,
+    "batch": 512
+  },
+  "parameters": {
+    "prefill_tokens_per_decode_unit": 384,
+    "interstage_gap_decode_units": 12,
+    "forecast_guard_decode_units": 0.0,
+    "service_safety_factor": 1.08
+  },
+  "train": {
+    "n": 196,
+    "workflows": 94,
+    "mae_s": 3.038081524315674,
+    "workflow_mae_s": 3.6630229926949016,
+    "coverage": 0.7806122448979592,
+    "loss": 14.978844992583708,
+    "ttft_mae_ticks": 0.685291301869498
+  },
+  "baseline": {
+    "n": 214,
+    "workflows": 83,
+    "mae_s": 6.041770072220031,
+    "workflow_mae_s": 8.728143220226759,
+    "coverage": 0.883177570093458,
+    "loss": 17.927684427124117,
+    "ttft_mae_ticks": 1.696830056266118
+  },
+  "validation": {
+    "n": 214,
+    "workflows": 83,
+    "mae_s": 3.0893513554098133,
+    "workflow_mae_s": 4.975804936862003,
+    "coverage": 0.6682242990654206,
+    "loss": 16.920949557323446,
+    "ttft_mae_ticks": 0.793595213285041
+  },
+  "train_run": "Llama-3.1-70B-Instruct_train_1840",
+  "validation_run": "Llama-3.1-70B-Instruct_holdout_1840"
+}

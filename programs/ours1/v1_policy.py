@@ -563,7 +563,7 @@ class WorkflowPlanner:
     def latency_fits(self, member, chain, request, now, token_seconds):
         if member.ttft_slo_s is None:
             return True
-        if token_seconds > member.tbt_slo_s:
+        if self.forecaster.latency_tbt_gate and token_seconds > member.tbt_slo_s:
             return False
         if request.generated:
             return True
@@ -964,12 +964,16 @@ class WorkflowPlanner:
                 for g in sorted(unknown, key=lambda goal: goal["arrival"]):
                     views = g["members"]
                     need = sum(blocks(v, block_size, horizon=self.kv_horizon) for v in views)
-                    if len(views) <= slots and need <= free_blocks:
+                    budget = stage0_free if g["stage"] == 0 else free_blocks
+                    if len(views) <= slots and need > budget:
+                        kv_deferred = True
+                    if len(views) <= slots and need <= budget:
                         ids = tuple(v["request"] for v in views)
                         visible.extend(ids)
                         admissions.append(Admission(ids, need, math.inf))
                         slots -= len(views)
                         free_blocks -= need
+                        stage0_free = max(0, stage0_free - need)
             else:
                 spent = 0
                 charges = {
