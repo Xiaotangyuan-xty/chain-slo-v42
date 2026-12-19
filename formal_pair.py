@@ -158,7 +158,8 @@ def main():
         assert result["gate"] == "PASS" and result["swap_aborts"] == 0
         runtime = result["runtime"]
         assert runtime["gpu_uuids"] == gpus and runtime["tensor_parallel_size"] == tp
-        assert runtime["max_model_len"] == context and runtime["max_num_batched_tokens"] == 512
+        expected_batch_tokens = context if arm == "vllm" else 512
+        assert runtime["max_model_len"] == context and runtime["max_num_batched_tokens"] == expected_batch_tokens
         if backend == "jitserve":
             assert result["arm"] == "jitserve"
             assert runtime["scheduler"] == "jitserve.scheduler.slo_scheduler.SLOScheduler"

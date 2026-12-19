@@ -11,7 +11,7 @@ ltr        SJF with the official QRF predictor
 autellix   LAS
 ```
 
-Each arm runs in sequence on one Slurm allocation. The runner checks the GPU UUIDs, TP size, context, 512 batched-token limit, 128 request slots, policy class, baseline mode, Ours-JIT flags, workload manifest, source manifest, and JITServe artifact cleanliness.
+Each arm runs in sequence on one Slurm allocation. The runner checks the GPU UUIDs, TP size, context, batched-token limit, 128 request slots, policy class, baseline mode, Ours-JIT flags, workload manifest, source manifest, and JITServe artifact cleanliness. The vLLM-FCFS arm uses a context-sized `max_num_batched_tokens` because the pinned vLLM rejects a smaller value when chunked prefill is disabled. The other five arms use 512.
 
 Run smoke first for one model and arrival rate.
 

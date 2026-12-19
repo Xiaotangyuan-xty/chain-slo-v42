@@ -111,7 +111,8 @@ def validate(arm, result, *, model, rate, gpus, tp, context):
     runtime = result["runtime"]
     if runtime.get("gpu_uuids") != gpus or runtime.get("tensor_parallel_size") != tp:
         raise ValueError(f"{arm} GPU or TP receipt mismatch")
-    if runtime.get("max_model_len") != context or runtime.get("max_num_batched_tokens") != 512:
+    expected_batch_tokens = context if arm == "vllm" else 512
+    if runtime.get("max_model_len") != context or runtime.get("max_num_batched_tokens") != expected_batch_tokens:
         raise ValueError(f"{arm} context or batch-token receipt mismatch")
     if arm == "ours":
         expected = {

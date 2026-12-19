@@ -48,10 +48,14 @@ def check_artifact(repo):
     need(not git("status", "--porcelain"), "JITServe artifact has local edits or untracked files")
 
 
-def engine_argv(repo, receipt, uuids, model, port, *, chunked_prefill):
+def engine_argv(repo, receipt, uuids, model, port, *, chunked_prefill, max_model_len):
     recipe_args = list(RECIPE_ARGS)
     recipe_args[recipe_args.index("True")] = "True" if chunked_prefill else "False"
-    recipe_args += ["--max-num-batched-tokens", "512"]
+    # The pinned vLLM rejects max_num_batched_tokens < max_model_len when
+    # chunked prefill is disabled. Keep Sarathi/JITServe at 512, while the
+    # FCFS arm uses the required context-sized scheduler limit.
+    batch_tokens = 512 if chunked_prefill else max_model_len
+    recipe_args += ["--max-num-batched-tokens", str(batch_tokens)]
     argv = [
         str(repo / ".venv/bin/python"), "-B", str(HERE / "sarathi_artifact_entry.py"),
         str(repo), str(receipt), ",".join(uuids),
@@ -122,7 +126,8 @@ def launch(args, uuids, manifest):
                                     prediction_port, args.jitserve_assets)
     else:
         argv = engine_argv(repo, receipt, uuids, args.model, port,
-                           chunked_prefill=chunked_prefill)
+                           chunked_prefill=chunked_prefill,
+                           max_model_len=args.max_model_len)
     argv.extend(["--max-model-len", str(args.max_model_len)])
     dump(out / "SERVER_CONFIG.json", dict(
         arm=method, argv=argv, gpu_uuids=uuids, recipe=recipe, artifact_commit=ARTIFACT_COMMIT,

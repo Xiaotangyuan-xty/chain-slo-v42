@@ -34,7 +34,13 @@ def engine_receipt(server, args, engine, *, uuids, jitserve=False):
     need(args.swap_space == 8 and cache.swap_space_bytes == 8 * 1024 ** 3
          and args.num_gpu_blocks_override is None and not args.disable_async_output_proc,
          "artifact cache or execution settings changed")
-    need(sched.max_num_batched_tokens == 512, "artifact batch token limit changed")
+    expected_batch_tokens = (
+        sched.max_model_len
+        if not expected_chunked
+        else 512
+    )
+    need(sched.max_num_batched_tokens == expected_batch_tokens,
+         "artifact batch token limit changed")
     need(cache.num_gpu_blocks > 0 and cache.block_size > 0, "no profiled GPU KV capacity")
     need(parallel.pipeline_parallel_size == 1 and len(uuids) == parallel.tensor_parallel_size,
          "engine parallelism does not match the assigned GPUs")
