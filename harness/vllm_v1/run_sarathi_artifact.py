@@ -196,13 +196,16 @@ def launch(args, uuids, manifest):
                     pass
                 time.sleep(1)
             runtime, _ = read_json(receipt)
+            expected_arm = (
+                "jitserve-native" if jitserve else
+                "sarathi-style-jitserve-artifact"
+                if args.baseline_mode == "sarathi" else
+                "vllm-fcfs-artifact"
+            )
             valid_profile = (
-                runtime["scheduler"] == "jitserve.scheduler.slo_scheduler.SLOScheduler"
-                and runtime["gpu_uuid"] == uuids[0]
-                and (len(uuids) == 1 or (runtime["gpu_uuids"] == list(uuids)
-                                        and runtime["tensor_parallel_size"] == len(uuids)))
-                if jitserve else
-                runtime["arm"] == METHOD and runtime["gpu_uuids"] == list(uuids)
+                runtime["arm"] == expected_arm
+                and runtime["gpu_uuids"] == list(uuids)
+                and runtime.get("tensor_parallel_size") == len(uuids)
             )
             # The published entrypoint may replace the initial Python process
             # while keeping the same process group. GPU ownership and the
