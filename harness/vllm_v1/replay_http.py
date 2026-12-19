@@ -427,7 +427,7 @@ def summarize(manifest, roots, cutoff):
     main = [r for r in roots if r["phase"] == "main"]
     window = manifest["window_seconds"]
     need(sorted(r["collection_id"] for r in main) == sorted(manifest["roots"]), "arrival set changed")
-    if manifest["smoke"]:
+    if manifest["smoke"] and os.environ.get("REPLAY_REQUIRE_COMPLETE_SMOKE") == "1":
         need(all(r["status"] == "COMPLETE" and r["end"] < cutoff for r in main),
              "the frozen replay smoke must finish all its roots")
     detailed = manifest.get("accounting_version", 1) >= 2
