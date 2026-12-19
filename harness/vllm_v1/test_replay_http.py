@@ -80,7 +80,7 @@ class ReplayTest(unittest.TestCase):
                 reason=reason))).encode() + b"\0"
 
         for policy, target in [("jitserve", 17), ("jitserve", 1025), ("ours", 1025), ("ltr", 17), ("autellix", 17)]:
-            reason = "stop" if policy in ("jitserve", "ours") else "length"
+            reason = "stop"
             response = SimpleNamespace(status=200, content=SimpleNamespace(
                 iter_any=lambda: chunks(target, reason)))
             post = Mock(return_value=nullcontext(response))
@@ -96,7 +96,7 @@ class ReplayTest(unittest.TestCase):
                 roots = json.loads((Path(folder) / "ROOTS.json").read_text())
                 recorded_requests(roots, json.loads((Path(folder) / "START.json").read_text()))
             payload = post.call_args.kwargs["json"]
-            self.assertEqual(payload["request_info"]["output_len"], target if policy in ("jitserve", "ours") else 1024)
+            self.assertEqual(payload["request_info"]["output_len"], 1024)
             self.assertEqual(payload["target_output_length"], target)
             if policy == "ours":
                 contract = json.loads(payload["ours1"])

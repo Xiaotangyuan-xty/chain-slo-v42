@@ -11,6 +11,10 @@ from pathlib import Path
 import sys
 import uuid
 
+# These entry points are launched as standalone scripts from the artifact venv.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from native_replay import NativeReplay
+
 
 EXPECTED_POLICY_CLS = {
     "ltr": "SJFPolicy",
@@ -58,7 +62,6 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
     from jitserve.scheduler.policy import BasePolicy
     from jitserve.scheduler.slo_scheduler import SLOScheduler
     from vllm.engine.output_processor.stop_checker import StopChecker
-    from vllm.sequence import SequenceStatus
 
     for module, name in (
         (server, "jitserve/server.py"),
@@ -70,21 +73,10 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
 
     original_stop = StopChecker.maybe_stop_sequence
 
-    def stop(self, seq, new_char_count, sampling_params, lora_req=None):
-        target = sampling_params.target_output_length
-        if target is None:
-            return original_stop(self, seq, new_char_count, sampling_params, lora_req)
-        n = seq.get_output_len()
-        assert 0 < target <= sampling_params.max_tokens and n <= target
-        assert seq.get_len() <= self._get_max_model_len(lora_req)
-        if n == target:
-            seq.status = SequenceStatus.FINISHED_LENGTH_CAPPED
-
     if policy_name == "ours":
         from ours_jitserve import install_ours
         install_ours(server, repo)
     else:
-        StopChecker.maybe_stop_sequence = stop
         if policy_name in ("jitserve", "ltr", "autellix"):
             # JITServe's pinned server overwrites the parsed context length
             # with 8192. Restore the launcher's model-specific context without
@@ -98,6 +90,7 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
                 return original_create(engine_args, *args, **kwargs)
 
             server.AsyncLLMEngine.from_engine_args = staticmethod(create)
+    replay = NativeReplay(server, StopChecker)
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 
@@ -110,7 +103,8 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
                     yield output
                     continue
                 item, = output.outputs
-                if prompt_receipt is None:
+                first_frame = prompt_receipt is None
+                if first_frame:
                     raw = json.dumps(output.prompt_token_ids, separators=(",", ":")).encode()
                     prompt_receipt = (len(output.prompt_token_ids), hashlib.sha256(raw).hexdigest())
                 receipt = {
@@ -119,6 +113,9 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
                     "output_tokens": len(item.token_ids),
                     "reason": item.finish_reason,
                 }
+                if first_frame:
+                    target, cap = replay.targets[request_info]
+                    receipt.update(native_target=target, native_cap=cap)
                 if policy_name == "ours" and hasattr(output, "computed_prompt_tokens"):
                     receipt.update(policy_outcome=item.stop_reason,
                                    computed_prompt_tokens=output.computed_prompt_tokens)
@@ -144,6 +141,7 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
     async def init(args, *a, **kw):
         app = await original_init(args, *a, **kw)
         engine = server.engine.engine
+        contract = replay.bind(engine)
         cache, sched_cfg, parallel = engine.cache_config, engine.scheduler_config, engine.parallel_config
         sched_obj = engine.scheduler[0]
         sched_cls = type(sched_obj).__module__ + "." + type(sched_obj).__name__
@@ -187,6 +185,7 @@ def install(repo, receipt_path, gpu_uuids_csv, policy_name):
             "gate": "PASS",
             "arm": policy_name,
             **extra,
+            **contract,
             "gpu_uuid": gpu_uuids[0],
             "gpu_uuids": list(gpu_uuids),
             "tensor_parallel_size": int(parallel.tensor_parallel_size),

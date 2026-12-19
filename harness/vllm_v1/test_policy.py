@@ -756,7 +756,7 @@ class PolicyTests(unittest.TestCase):
         plan_abl = self.plan([view("risky0", prompt=200)], [view("busy")], slots=1)
         self.assertEqual(plan_abl.visible, ("risky0",))
 
-    def test_stage0_kv_knee_cap_bounds_roots_without_blocking_successors_or_idle(self):
+    def test_stage0_kv_knee_cap_bounds_roots_without_blocking_successors(self):
         self.bind("s0_done", member("inc", stage=0, widths=(1, 1)))
         self.planner.finish("s0_done", succeeded=True, prompt=32, generated=8, now=NOW)
         self.bind("s1_cont", member("inc", stage=1, widths=(1, 1)))
@@ -779,13 +779,14 @@ class PolicyTests(unittest.TestCase):
         )
         self.assertEqual(refill_blocked.visible, ())
         self.assertTrue(refill_blocked.kv_deferred)
-        # Idle GPU never deadlocks even if stage0_free_blocks=0.
+        # Idle fallback must respect the Stage-0 capacity, too.
         idle = self.planner.plan(
             [view("new_root", prompt=200)], [],
             slots=4, free_blocks=50, block_size=16, now=NOW + 0.02,
             token_seconds=0.05, stage0_free_blocks=0,
         )
-        self.assertEqual(idle.visible, ("new_root",))
+        self.assertEqual(idle.visible, ())
+        self.assertTrue(idle.kv_deferred)
 
     def test_myopic_stage_omits_all_future_stage_components_symmetrically(self):
         record = {

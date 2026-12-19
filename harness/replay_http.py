@@ -211,6 +211,14 @@ class AnewStream:
             need((self.prompt is None or prompt == self.prompt)
                  and self.row["output_tokens"] <= count <= self.row["target"],
                  "Anew stream changed its prompt or token counts")
+            if "native_target" in event:
+                need(self.prompt is None and type(event["native_target"]) is int
+                     and event["native_target"] == self.row["target"]
+                     and event.get("native_cap") == self.row["cap"], "native replay target mismatch")
+                self.row["native_cap"] = event["native_cap"]
+                self.row["native_target"] = event["native_target"]
+                self.row["prompt_token_sha256"] = prompt[1]
+                self.row["input_token_count"] = prompt[0]
             self.prompt = prompt
             if count and self.row["first_token"] is None:
                 self.row["first_token"] = stamp
@@ -301,14 +309,11 @@ async def replay(url, model, main, warmup, manifest, out, *, anew_inputs=None, a
                     stream = Stream(row)
                 else:
                     entry = stages[sid][member]
-                    # Official JITServe snapshots output_len as real_output_len
-                    # before prediction. LTR/Autellix use a separate length hook.
-                    length = entry["output_tokens"] if anew_policy in ("jitserve", "ours") else 1024
                     payload = dict(
                         request_info=dict(
                             request_type=rtype, collection_id=cid, stage_id=sid, request_id=member,
                             deadline=ttlt_slo, prompt=entry["prompt"],
-                            input_len=anew_inputs[entry["prompt_sha256"]], output_len=length,
+                            input_len=anew_inputs[entry["prompt_sha256"]], output_len=1024,
                             state=entry.get("state", ""),
                         ),
                         slo_constraint=job["received_slo"],

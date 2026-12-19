@@ -14,7 +14,6 @@ class ArtifactTests(unittest.TestCase):
     def test_scheduler_and_generate(self):
         import anew_policy_entry_tp as entry
         from jitserve import server
-        from vllm import SamplingParams
         from vllm.config import CacheConfig, SchedulerConfig
         from vllm.engine import llm_engine
         from vllm.engine.output_processor.stop_checker import StopChecker
@@ -23,7 +22,7 @@ class ArtifactTests(unittest.TestCase):
 
         repo = Path(server.__file__).resolve().parents[1]
         checker = StopChecker.maybe_stop_sequence
-        for obj, keys in [(server, ("engine", "_build_request_info", "_is_dropped", "_refine_online",
+        for obj, keys in [(server, ("engine", "_build_sampling_params", "_build_request_info", "_is_dropped", "_refine_online",
                                     "json", "init_app")),
                           (server.AsyncLLMEngine, ("engine_step", "from_engine_args")),
                           (llm_engine.LLMEngine, ("__init__",)),
@@ -55,11 +54,12 @@ class ArtifactTests(unittest.TestCase):
                         stream=True, target_output_length=1025)
 
         for i, delay in [(1, -1), (2, 32)]:
-            info, _ = server._build_request_info(body(i, delay), 0)
+            data = body(i, delay)
+            params = server._build_sampling_params(data)
+            info, _ = server._build_request_info(data, 0)
             seq = Sequence(i, dict(prompt="ok", prompt_token_ids=[1, 2, 3]), 16)
-            group = SequenceGroup(str(i), [seq], time.time(), info,
-                                  SamplingParams(max_tokens=1056, ignore_eos=True))
-            self.assertEqual(seq.real_output_len, 1025)
+            group = SequenceGroup(str(i), [seq], time.time(), info, params)
+            self.assertEqual(seq.real_output_len, server.DEFAULT_PREDICTION_LENGTH)
             self.assertEqual(info.output_len, server.DEFAULT_PREDICTION_LENGTH)
             scheduler.add_seq_group(group)
 

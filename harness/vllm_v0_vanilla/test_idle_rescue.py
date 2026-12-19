@@ -22,7 +22,7 @@ class IdleRescueTests(unittest.TestCase):
         self.deliver = __import__("ours_jitserve").deliver_expired
         repo = Path(server.__file__).resolve().parents[1]
         checker = StopChecker.maybe_stop_sequence
-        for obj, keys in [(server, ("engine", "_build_request_info", "_is_dropped", "_refine_online", "json", "init_app")),
+        for obj, keys in [(server, ("engine", "_build_sampling_params", "_build_request_info", "_is_dropped", "_refine_online", "json", "init_app")),
                           (server.AsyncLLMEngine, ("engine_step", "from_engine_args")),
                           (llm_engine.LLMEngine, ("__init__",)),
                           (ArtifactChainScheduler, ("_init_model_config", "_init_fit_path", "_init_idle_rescue",
@@ -48,7 +48,6 @@ class IdleRescueTests(unittest.TestCase):
         self.server = server
 
     def add(self, rid, delay=-1, widths=(1,)):
-        from vllm import SamplingParams
         from vllm.sequence import Sequence, SequenceGroup
 
         request_type = 2 if widths != (1,) else 1
@@ -62,10 +61,10 @@ class IdleRescueTests(unittest.TestCase):
                     stream=True, target_output_length=4)
         if request_type == 2:
             body.update(num_stages=1, requests_per_stage=list(widths))
+        params = self.server._build_sampling_params(body)
         request_info, _ = self.server._build_request_info(body, 0)
         seq = Sequence(abs(hash(rid)) % 100000, dict(prompt="ok", prompt_token_ids=[1, 2, 3]), 16)
-        group = SequenceGroup(rid, [seq], time.time(), request_info,
-                              SamplingParams(max_tokens=8, ignore_eos=True))
+        group = SequenceGroup(rid, [seq], time.time(), request_info, params)
         self.scheduler.add_seq_group(group)
         return group
 

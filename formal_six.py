@@ -7,8 +7,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
-from harness.replay_http import audited_trace, load
+from harness.replay_http import load
+from harness.six_audit import audit_arm, cross_audit, frozen_jobs
+from harness.six_resources import pinned_cpus, predictor_lock
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,6 +30,12 @@ MODELS = {
     "Llama-3.1-70B-Instruct": (4, 8192),
 }
 PRIMARY_ARMS = ("ours", "jitserve", "vllm", "sarathi", "ltr", "autellix")
+
+
+def arm_order(model, rate):
+    # Rotate by matrix cell, independent of Slurm start order and retries.
+    offset = (2 * list(MODELS).index(model) + (rate == 8)) % len(PRIMARY_ARMS)
+    return PRIMARY_ARMS[offset:] + PRIMARY_ARMS[:offset]
 
 
 def dump(path, value):
@@ -109,6 +118,14 @@ def validate(arm, result, *, model, rate, gpus, tp, context):
     if result.get("manifest", {}).get("source_rate") != rate:
         raise ValueError(f"{arm} replayed the wrong arrival rate")
     runtime = result["runtime"]
+    if (runtime.get("gate") != "PASS" or runtime.get("native_stop") is not True
+            or runtime.get("exact_target_replay") is not True
+            or runtime.get("ignore_eos") is not True
+            or runtime.get("stop_checker_overridden") is not False
+            or runtime.get("target_binding") != "output_only"):
+        raise ValueError(f"{arm} native stop or length isolation receipt mismatch")
+    if runtime.get("slots") != 128 or runtime.get("swap_bytes") != 8 * 1024**3:
+        raise ValueError(f"{arm} serving limits changed")
     if runtime.get("gpu_uuids") != gpus or runtime.get("tensor_parallel_size") != tp:
         raise ValueError(f"{arm} GPU or TP receipt mismatch")
     expected_batch_tokens = context if arm == "vllm" else 512
@@ -116,7 +133,7 @@ def validate(arm, result, *, model, rate, gpus, tp, context):
         raise ValueError(f"{arm} context or batch-token receipt mismatch")
     if arm == "ours":
         expected = {
-            "backend": "jitserve", "native_stop": True, "policy_flags": "",
+            "backend": "jitserve", "costs": None, "policy_flags": "",
             "slots": 128, "v3": {"mode": "a", "interval": 64, "threshold": 0.45, "margin": 1.25},
             "ablation": "full", "planner_ablation": "full", "expiry_mode": "both",
             "native_visibility": "planner", "fast_track": False,
@@ -153,7 +170,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--window", type=float, default=1800)
     parser.add_argument("--smoke", action="store_true")
-    parser.add_argument("--arms", nargs="+", choices=PRIMARY_ARMS, default=PRIMARY_ARMS)
+    parser.add_argument("--arms", nargs="+", choices=PRIMARY_ARMS)
     args = parser.parse_args()
     if not os.environ.get("SLURM_JOB_ID", "").isdecimal():
         raise ValueError("six-method runs must run in a Slurm allocation")
@@ -161,9 +178,18 @@ def main():
         raise ValueError("smoke runs must use a 180-second window")
     if not args.smoke and args.window != 1800:
         raise ValueError("formal runs must use a 1800-second window")
+    if args.arms is None:
+        args.arms = arm_order(args.model, args.rate)
+    elif len(set(args.arms)) != len(args.arms):
+        parser.error("duplicate arm")
     args.out = args.out.resolve()
     args.out.mkdir(exist_ok=False)
     tp, context = MODELS[args.model]
+    with pinned_cpus(tp) as resources:
+        run(args, tp, context, resources)
+
+
+def run(args, tp, context, resources):
     gpus = subprocess.check_output(["slurm-gpu-uuids"], text=True).strip().split(",")
     if len(gpus) != tp or len(set(gpus)) != tp:
         raise ValueError("Slurm GPU allocation does not match the model")
@@ -171,44 +197,52 @@ def main():
     audit_artifact()
     source_hash = hashlib.sha256((ROOT / "sources.sha256").read_bytes()).hexdigest()
     report = {
-        "schema": 1, "model": args.model, "rate": args.rate, "tp": tp,
+        "schema": 2, "resources": resources, "model": args.model, "rate": args.rate, "tp": tp,
         "context": context, "window": args.window, "smoke": args.smoke,
         "source_hash": source_hash, "artifact_commit": COMMIT,
         "slurm_job_id": os.environ["SLURM_JOB_ID"], "arms": list(args.arms),
         "gpu_uuids": gpus,
     }
     dump(args.out / "SIX_CONFIG.json", report)
-    rows, manifest = [], None
+    workload = STUDY / f"cases_wf20fixed/mix771_r{args.rate}p0/WORKLOAD.json"
+    main, warmup, manifest = load(STUDY, workload, args.window, args.smoke)
+    jobs = frozen_jobs(main, warmup)
+    rows, receipts = [], {}
     for position, arm in enumerate(args.arms):
         arm_out = args.out / arm
         command = build_command(
             arm, model=args.model, rate=args.rate, out=arm_out, gpus=gpus,
             tp=tp, context=context, window=args.window, smoke=args.smoke,
         )
-        with (args.out / f"{arm}.out").open("x") as stdout, (args.out / f"{arm}.err").open("x") as stderr:
-            subprocess.run(command, stdout=stdout, stderr=stderr, check=True)
+        queued = time.monotonic()
+        with predictor_lock(arm):
+            wait_seconds = time.monotonic() - queued
+            with (args.out / f"{arm}.out").open("x") as stdout, (args.out / f"{arm}.err").open("x") as stderr:
+                subprocess.run(command, stdout=stdout, stderr=stderr, check=True)
         result = json.loads((arm_out / "SINGLE.json").read_text())
-        audited_trace(arm_out / "http")
+        if result["runtime"].get("cpu_affinity") != resources["pinned_cpus"]:
+            raise ValueError(f"{arm} server CPU affinity differs from the runner")
+        receipts[arm] = audit_arm(arm_out, result, manifest, jobs)
         validate(arm, result, model=args.model, rate=args.rate, gpus=gpus, tp=tp, context=context)
-        current_manifest = result["manifest"]
-        if manifest is None:
-            manifest = current_manifest
-        elif current_manifest != manifest:
-            raise ValueError(f"{arm} used a different frozen workload manifest")
         if (args.out / f"{arm}.err").stat().st_size:
             raise ValueError(f"{arm} emitted stderr")
         row = dict(model=args.model, rate=args.rate, arm=arm, order=position,
+                   predictor_wait_s=wait_seconds, kv_capacity_tokens=result["kv_capacity_tokens"],
                    path=str(arm_out), **metrics(result))
         rows.append(row)
         dump(args.out / "SIX_RESULT.json", dict(report, manifest=manifest, rows=rows))
         print("SIX_ARM_PASS", json.dumps(row), flush=True)
 
-    dump(args.out / "audit_pass.json", dict(report, manifest=manifest, rows=rows, gate="PASS"))
+    pairs = cross_audit(receipts)
+    audit_artifact()
+    dump(args.out / "SIX_RESULT.json", dict(report, manifest=manifest, rows=rows, cross_audit=pairs))
     with (args.out / "SIX_RESULT.csv").open("x", newline="") as stream:
         fields = [key for key in rows[0] if key not in ("outcomes", "gpu_uuids")]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows({key: row[key] for key in fields} for row in rows)
+    dump(args.out / "audit_pass.json", dict(report, manifest=manifest, rows=rows,
+                                            cross_audit=pairs, gate="PASS"))
     print("SIX_METHOD_PASS", args.out, flush=True)
 
 

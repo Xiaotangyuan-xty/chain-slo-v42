@@ -1,5 +1,34 @@
 #!/bin/bash
 set -euo pipefail
+# Submit from the frozen snapshot. Memory per CPU is capped at 2 GiB here.
+if [[ ${1:-} == --submit || ${1:-} == --dry-run ]]; then
+  mode=$1
+  shift
+  case ${1:-} in
+    llama3.1-8) tp=1; cpus=16; memory=32G ;;
+    Qwen2.5-14B-Instruct|Qwen2.5-32B-Instruct|Qwen3-30B-A3B) tp=2; cpus=32; memory=64G ;;
+    Llama-3.1-70B-Instruct) tp=4; cpus=128; memory=256G ;;
+    *) echo "Unsupported model" >&2; exit 2 ;;
+  esac
+  [[ $# -ge 2 && $# -le 3 && ${2:-} =~ ^(6|8)$ ]] || exit 2
+  case ${3:-formal} in
+    smoke) limit=01:30:00 ;;
+    formal) limit=12:00:00 ;;
+    *) exit 2 ;;
+  esac
+  cd "$(dirname "$0")"
+  unset SNAPSHOT_DIR
+  command=(sbatch --parsable -p gpu-test -N1 -n1 --gres="gpu:a800:$tp"
+           --cpus-per-task="$cpus" --mem="$memory" --time="$limit" --job-name="six-${3:-formal}"
+           --export=ALL formal_six.sbatch "$@")
+  if [[ $mode == --dry-run ]]; then
+    printf '%q ' "${command[@]}"
+    printf '\n'
+    exit 0
+  fi
+  exec "${command[@]}"
+fi
+: "${SLURM_JOB_ID:?Use bash formal_six.sbatch --submit MODEL RATE smoke|formal}"
 ulimit -n 65536
 snapshot_dir=${SNAPSHOT_DIR:-${SLURM_SUBMIT_DIR:?formal jobs require a snapshot working directory}}
 set +u

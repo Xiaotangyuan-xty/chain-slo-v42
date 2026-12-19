@@ -11,6 +11,10 @@ from pathlib import Path
 import sys
 import uuid
 
+# These entry points are launched as standalone scripts from the artifact venv.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from native_replay import NativeReplay
+
 
 def masked_uuids():
     cuda = ctypes.CDLL("libcuda.so.1")
@@ -58,6 +62,7 @@ def install(repo, receipt_path, gpu_uuid, *, gpu_uuids=None, receipt_builder=Non
         return original_create(engine_args, *args, **kwargs)
 
     server.AsyncLLMEngine.from_engine_args = staticmethod(create)
+    replay = NativeReplay(server, StopChecker)
     original_refine = server._refine_online
     current = ContextVar("official_replay_output_receipt", default=None)
 
@@ -70,13 +75,18 @@ def install(repo, receipt_path, gpu_uuid, *, gpu_uuids=None, receipt_builder=Non
                     yield output
                     continue
                 item, = output.outputs
-                if prompt_receipt is None:
+                first_frame = prompt_receipt is None
+                if first_frame:
                     raw = json.dumps(output.prompt_token_ids, separators=(",", ":")).encode()
                     prompt_receipt = (len(output.prompt_token_ids), hashlib.sha256(raw).hexdigest())
-                current.set({
+                receipt = {
                     "prompt_tokens": prompt_receipt[0], "prompt_sha256": prompt_receipt[1],
                     "output_tokens": len(item.token_ids), "reason": item.finish_reason,
-                })
+                }
+                if first_frame:
+                    target, cap = replay.targets[request_info]
+                    receipt.update(native_target=target, native_cap=cap)
+                current.set(receipt)
                 yield output
         finally:
             current.set(None)
@@ -98,8 +108,10 @@ def install(repo, receipt_path, gpu_uuid, *, gpu_uuids=None, receipt_builder=Non
     async def init(args, *a, **kw):
         app = await original_init(args, *a, **kw)
         engine = server.engine.engine
+        contract = replay.bind(engine)
         if receipt_builder is not None:
             receipt = receipt_builder(server, args, engine)
+            receipt.update(contract)
             receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
             return app
         cache, sched = engine.cache_config, engine.scheduler_config
@@ -112,6 +124,7 @@ def install(repo, receipt_path, gpu_uuid, *, gpu_uuids=None, receipt_builder=Non
         assert type(server.prediction_client).__module__ == "jitserve.request_analyzer.prediction"
         assert len(server.deepresearch_base_graphs) > 0, "official training graphs were not loaded"
         receipt_path.write_text(json.dumps({
+            **contract,
             "gate": "PASS", "gpu_uuid": gpu_uuid, "pid": os.getpid(),
             "scheduler": scheduler_types[0], "predictor": type(server.prediction_client).__module__,
             "swap_bytes": cache.swap_space_bytes, "gpu_blocks": cache.num_gpu_blocks,

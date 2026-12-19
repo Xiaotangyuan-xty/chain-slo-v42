@@ -130,12 +130,13 @@ class NativeQueues:
     def schedule(self):
         assert all(not sg.is_finished() for sg in self.running)
         self.visible = [sg.request_id for sg in self.waiting]
-        return [], NS(scheduled_seq_groups=[])
+        return [], NS(scheduled_seq_groups=[], ignored_seq_groups=[])
 
 
 with patch.object(sys, "path", [str(HARNESS), str(HARNESS / "vllm_v0_vanilla"), *sys.path]), \
      patch.dict(sys.modules, {
          "vllm.core.scheduler": NS(Scheduler=NativeQueues),
+         "vllm.core.block.cpu_gpu_block_allocator": NS(NullBlock=type("NullBlock", (), {})),
          "vllm.sequence": NS(SequenceStatus=NS(FINISHED_STOPPED="stop", FINISHED_LENGTH_CAPPED="length")),
      }):
     import build_mixed_llm_dataset as dataset
@@ -158,6 +159,7 @@ class SchedulerFixture(unittest.TestCase):
     def add(self, rid, state, generated=0, computed=0, ordinary=False, request_type=None):
         seq = NS(seq_id=rid, status=state, generated=generated, get_prompt_len=lambda: 256,
                  data=NS(get_num_computed_tokens=lambda: computed))
+        seq.is_finished = lambda: seq.status in ('length', 'abort')
         seq.get_output_len = lambda: seq.generated
         sg = NS(request_id=rid, seq=seq, get_seqs=lambda: [seq], arrival_time=WALL,
                 metrics=NS(first_token_time=WALL + 0.4 if generated else None),

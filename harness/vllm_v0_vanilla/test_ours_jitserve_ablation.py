@@ -19,7 +19,7 @@ class AblationTests(unittest.TestCase):
         repo = Path(server.__file__).resolve().parents[1]
         checker = StopChecker.maybe_stop_sequence
         for obj, keys in [
-            (server, ("engine", "_build_request_info", "_is_dropped", "_refine_online", "json", "init_app")),
+            (server, ("engine", "_build_sampling_params", "_build_request_info", "_is_dropped", "_refine_online", "json", "init_app")),
             (server.AsyncLLMEngine, ("engine_step", "from_engine_args")),
             (llm_engine.LLMEngine, ("__init__",)),
             (ArtifactChainScheduler, (
